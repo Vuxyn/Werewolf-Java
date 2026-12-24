@@ -4,3 +4,7 @@
 db.url=jdbc:mysql://localhost:3306/werewolf
 db.user=werewolf
 db.password=your_password_here
+
+# Pengaturan opsional connection pool
+db.pool.maxSize=10
+db.pool.idleTimeoutSeconds=300

@@ -7,11 +7,13 @@ import model.GameState;
 import model.MatchResult;
 import model.Player;
 import model.Room;
+import model.RoomSettings;
 import model.VoteRecord;
 import model.enums.GamePhase;
 import model.enums.RoleType;
 import model.enums.RoomStatus;
 import model.roles.Role;
+import service.BotAiService;
 import service.ChatService;
 import service.GameEngine;
 import service.GameEventListener;
@@ -20,23 +22,33 @@ import service.RoomService;
 class ServerGameBroadcaster implements GameEventListener {
 
     private final GameServer server;
+    private final Room room;
     private final RoomService roomService;
     private final GameEngine gameEngine;
     private final ChatService chatService;
+    private final BotAiService botAiService;
 
     ServerGameBroadcaster(
             GameServer server,
+            Room room,
             RoomService roomService,
             GameEngine gameEngine,
-            ChatService chatService
+            ChatService chatService,
+            BotAiService botAiService
     ) {
         this.server = server;
+        this.room = room;
         this.roomService = roomService;
         this.gameEngine = gameEngine;
         this.chatService = chatService;
+        this.botAiService = botAiService;
     }
 
-    void broadcastChatToAuthorizedPlayers(Room room, ChatMessage chat) {
+    void broadcastChatToAuthorizedPlayers(Room targetRoom, ChatMessage chat) {
+        Room activeRoom = targetRoom == null ? this.room : targetRoom;
+        if (activeRoom == null || chat == null) {
+            return;
+        }
         GameState state = gameEngine.getState();
         int matchId = state == null ? 0 : state.getMatchId();
         int phaseId = state == null ? 0 : state.getPhaseId();
@@ -58,7 +70,7 @@ class ServerGameBroadcaster implements GameEventListener {
             if (recipient == null) {
                 continue;
             }
-            if (room.findPlayerById(recipient.getId()) == null) {
+            if (activeRoom.findPlayerById(recipient.getId()) == null) {
                 continue;
             }
             if (chatService.canRead(recipient, chat.getChannel())) {
@@ -67,15 +79,17 @@ class ServerGameBroadcaster implements GameEventListener {
         }
     }
 
-    void addSystemLog(Room room, String content) {
+    void addSystemLog(Room targetRoom, String content) {
+        Room activeRoom = targetRoom == null ? this.room : targetRoom;
         ChatMessage message = chatService.addSystemLog(content);
-        if (message != null && room != null) {
-            broadcastChatToAuthorizedPlayers(room, message);
+        if (message != null && activeRoom != null) {
+            broadcastChatToAuthorizedPlayers(activeRoom, message);
         }
     }
 
-    void broadcastVoteSnapshot(Room room) {
-        if (room == null) {
+    void broadcastVoteSnapshot(Room targetRoom) {
+        Room activeRoom = targetRoom == null ? this.room : targetRoom;
+        if (activeRoom == null) {
             return;
         }
         GameState state = gameEngine.getState();
@@ -88,7 +102,7 @@ class ServerGameBroadcaster implements GameEventListener {
             VoteRecord vote = votes.get(i);
             fields[i] = vote.getVoterId() + "," + vote.getTargetId() + "," + vote.isLocked();
         }
-        server.broadcastToRoom(room, new NetworkMessage(
+        server.broadcastToRoom(activeRoom, new NetworkMessage(
             MessageType.VOTE_UPDATE,
             state.getMatchId(),
             state.getPhaseId(),
@@ -97,49 +111,131 @@ class ServerGameBroadcaster implements GameEventListener {
         ));
     }
 
-    void sendRoomSnapshot(Room room) {
-        if (room == null) {
+    void sendRoomSettings(Room targetRoom) {
+        Room activeRoom = targetRoom == null ? this.room : targetRoom;
+        if (activeRoom == null) {
+            return;
+        }
+        RoomSettings settings = activeRoom.getSettings();
+        server.broadcastToRoom(activeRoom, buildSettingsMessage(activeRoom, settings));
+    }
+
+    private NetworkMessage buildSettingsMessage(Room targetRoom, RoomSettings settings) {
+        return new NetworkMessage(
+            MessageType.ROOM_SETTINGS_UPDATED,
+            0,
+            0,
+            0,
+            String.valueOf(settings.getNightDurationSeconds()),
+            String.valueOf(settings.getDiscussionDurationSeconds()),
+            String.valueOf(settings.getVotingDurationSeconds()),
+            String.valueOf(settings.getMaxPlayers()),
+            String.valueOf(settings.isEarlyAdvanceEnabled()),
+            String.valueOf(targetRoom.getBotCount())
+        );
+    }
+
+    void sendRoomSnapshot(Room targetRoom) {
+        Room activeRoom = targetRoom == null ? this.room : targetRoom;
+        if (activeRoom == null) {
             return;
         }
 
         GameState state = gameEngine.getState();
         int matchId = state == null ? 0 : state.getMatchId();
         int phaseId = state == null ? 0 : state.getPhaseId();
-        ArrayList<Player> roomPlayers = room.getPlayers();
+        ArrayList<Player> roomPlayers = activeRoom.getPlayers();
 
         for (ClientHandler client : server.snapshotClients()) {
             Player recipient = client.getPlayer();
-            if (recipient == null || room.findPlayerById(recipient.getId()) == null) {
+            if (recipient == null || activeRoom.findPlayerById(recipient.getId()) == null) {
                 continue;
             }
+            sendRoomSnapshotToClient(client, recipient, activeRoom, roomPlayers, matchId, phaseId);
+        }
+    }
 
+    private void sendRoomSnapshotToClient(
+            ClientHandler client,
+            Player recipient,
+            Room activeRoom,
+            ArrayList<Player> roomPlayers,
+            int matchId,
+            int phaseId
+    ) {
+        client.send(new NetworkMessage(
+            MessageType.ROOM_UPDATED,
+            matchId,
+            phaseId,
+            0,
+            activeRoom.getRoomCode(),
+            activeRoom.getStatus().name(),
+            String.valueOf(activeRoom.getPlayerCount()),
+            String.valueOf(activeRoom.getMaxPlayers())
+        ));
+
+        for (Player target : roomPlayers) {
+            String roleName = visibleRoleName(recipient, target);
             client.send(new NetworkMessage(
-                MessageType.ROOM_UPDATED,
+                MessageType.PLAYER_INFO,
                 matchId,
                 phaseId,
                 0,
-                room.getRoomCode(),
-                room.getStatus().name(),
-                String.valueOf(room.getPlayerCount()),
-                String.valueOf(room.getMaxPlayers())
+                String.valueOf(target.getId()),
+                target.getDisplayName(),
+                target.getConnectionStatus().name(),
+                String.valueOf(target.isAlive()),
+                String.valueOf(target.isHost()),
+                roleName,
+                String.valueOf(target.getAvatarIndex()),
+                target.getAccount() == null ? target.getDisplayName() : target.getAccount().getUsername()
             ));
+        }
+    }
 
-            for (Player target : roomPlayers) {
-                String roleName = visibleRoleName(recipient, target);
-                client.send(new NetworkMessage(
-                    MessageType.PLAYER_INFO,
-                    matchId,
-                    phaseId,
+    void resyncPlayerToMatch(ClientHandler handler, Room activeRoom, Player player) {
+        if (handler == null || activeRoom == null || player == null) {
+            return;
+        }
+        GameState state = gameEngine.getState();
+        int matchId = state == null ? 0 : state.getMatchId();
+        int phaseId = state == null ? 0 : state.getPhaseId();
+
+        handler.send(new NetworkMessage(
+            MessageType.ROOM_JOINED,
+            matchId,
+            phaseId,
+            0,
+            activeRoom.getRoomCode(),
+            activeRoom.getStatus().name(),
+            String.valueOf(activeRoom.getMaxPlayers())
+        ));
+        handler.send(buildSettingsMessage(activeRoom, activeRoom.getSettings()));
+        sendRoomSnapshotToClient(handler, player, activeRoom, activeRoom.getPlayers(), matchId, phaseId);
+
+        if (state != null && activeRoom.getStatus() == RoomStatus.PLAYING) {
+            Role role = player.getRole();
+            if (role != null) {
+                handler.send(new NetworkMessage(
+                    MessageType.ROLE_ASSIGNED,
+                    state.getMatchId(),
+                    state.getPhaseId(),
                     0,
-                    String.valueOf(target.getId()),
-                    target.getDisplayName(),
-                    target.getConnectionStatus().name(),
-                    String.valueOf(target.isAlive()),
-                    String.valueOf(target.isHost()),
-                    roleName,
-                    String.valueOf(target.getAvatarIndex()),
-                    target.getAccount() == null ? target.getDisplayName() : target.getAccount().getUsername()
+                    role.getRoleType().name(),
+                    role.getFaction().name()
                 ));
+            }
+            handler.send(new NetworkMessage(
+                MessageType.PHASE_CHANGED,
+                state.getMatchId(),
+                state.getPhaseId(),
+                0,
+                state.getGamePhase().name(),
+                String.valueOf(state.getRoundNumber()),
+                String.valueOf(gameEngine.getRemainingPhaseSeconds())
+            ));
+            if (state.getGamePhase() == GamePhase.DAY_VOTING) {
+                broadcastVoteSnapshot(activeRoom);
             }
         }
     }
@@ -165,7 +261,7 @@ class ServerGameBroadcaster implements GameEventListener {
         // Role hanya dikirim kepada pemilik role tersebut.
         for (Player player : state.getPlayers()) {
             Role role = player.getRole();
-            if (role != null) {
+            if (role != null && !player.isBot()) {
                 server.sendPrivate(player.getId(), new NetworkMessage(
                     MessageType.ROLE_ASSIGNED,
                     state.getMatchId(),
@@ -186,16 +282,12 @@ class ServerGameBroadcaster implements GameEventListener {
             int durationSeconds
     ) {
         GameState state = gameEngine.getState();
-        if (state == null) {
+        Room activeRoom = resolveRoom();
+        if (state == null || activeRoom == null) {
             return;
         }
 
-        Room room = findMatchRoom();
-        if (room == null) {
-            return;
-        }
-
-        server.broadcastToRoom(room, new NetworkMessage(
+        server.broadcastToRoom(activeRoom, new NetworkMessage(
             MessageType.PHASE_CHANGED,
             state.getMatchId(),
             phaseId,
@@ -204,13 +296,34 @@ class ServerGameBroadcaster implements GameEventListener {
             String.valueOf(roundNumber),
             String.valueOf(durationSeconds)
         ));
+
+        if (botAiService != null && activeRoom.getBotCount() > 0) {
+            botAiService.onPhaseStarted(
+                gameEngine,
+                chatService,
+                phase,
+                roundNumber,
+                phaseId,
+                new BotAiService.BotEventHook() {
+                    @Override
+                    public void onBotChat(ChatMessage message) {
+                        broadcastChatToAuthorizedPlayers(activeRoom, message);
+                    }
+
+                    @Override
+                    public void onBotVoteUpdated() {
+                        broadcastVoteSnapshot(activeRoom);
+                    }
+                }
+            );
+        }
     }
 
     @Override
     public void onEliminationsResolved(GamePhase phase, ArrayList<DeathEvent> events) {
         GameState state = gameEngine.getState();
-        Room room = findMatchRoom();
-        if (state == null || room == null) {
+        Room activeRoom = resolveRoom();
+        if (state == null || activeRoom == null) {
             return;
         }
 
@@ -229,7 +342,7 @@ class ServerGameBroadcaster implements GameEventListener {
                     ? target.getRole().getRoleType().name()
                     : "UNKNOWN";
 
-            server.broadcastToRoom(room, new NetworkMessage(
+            server.broadcastToRoom(activeRoom, new NetworkMessage(
                 MessageType.PLAYER_ELIMINATED,
                 state.getMatchId(),
                 state.getPhaseId(),
@@ -241,7 +354,7 @@ class ServerGameBroadcaster implements GameEventListener {
             ));
         }
 
-        sendRoomSnapshot(room);
+        sendRoomSnapshot(activeRoom);
     }
 
     @Override
@@ -269,8 +382,8 @@ class ServerGameBroadcaster implements GameEventListener {
 
     @Override
     public void onMatchFinished(MatchResult result) {
-        Room room = findMatchRoom();
-        if (room == null || result == null) {
+        Room activeRoom = resolveRoom();
+        if (activeRoom == null || result == null) {
             return;
         }
 
@@ -282,7 +395,7 @@ class ServerGameBroadcaster implements GameEventListener {
                     continue;
                 }
 
-                server.broadcastToRoom(room, new NetworkMessage(
+                server.broadcastToRoom(activeRoom, new NetworkMessage(
                     MessageType.ROLE_REVEAL,
                     result.getMatchId(),
                     state.getPhaseId(),
@@ -296,7 +409,7 @@ class ServerGameBroadcaster implements GameEventListener {
         }
 
         String winner = result.getWinner() == null ? "NONE" : result.getWinner().name();
-        server.broadcastToRoom(room, new NetworkMessage(
+        server.broadcastToRoom(activeRoom, new NetworkMessage(
             MessageType.MATCH_FINISHED,
             result.getMatchId(),
             state == null ? 0 : state.getPhaseId(),
@@ -308,15 +421,23 @@ class ServerGameBroadcaster implements GameEventListener {
             result.getFinishedAt() == null ? "" : result.getFinishedAt().toString()
         ));
 
-        roomService.finishMatchRoom(room);
-        sendRoomSnapshot(room);
+        roomService.finishMatchRoom(activeRoom);
+        if (activeRoom.getStatus() == RoomStatus.CLOSED) {
+            server.cleanupClosedRoom(activeRoom.getId());
+            return;
+        }
+        sendRoomSnapshot(activeRoom);
+        sendRoomSettings(activeRoom);
     }
 
-    private Room findMatchRoom() {
+    private Room resolveRoom() {
+        if (this.room != null) {
+            return this.room;
+        }
         ArrayList<Room> allRooms = roomService.getRooms();
-        for (Room room : allRooms) {
-            if (room.getStatus() == RoomStatus.PLAYING) {
-                return room;
+        for (Room candidate : allRooms) {
+            if (candidate.getStatus() == RoomStatus.PLAYING) {
+                return candidate;
             }
         }
         return null;

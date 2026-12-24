@@ -13,16 +13,16 @@ import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 import model.PlayerAccount;
 import model.enums.AccountStatus;
+import util.AppConfig;
 import view.MainFrame;
+import view.dialog.LeaderboardDialog;
+import view.dialog.PlayerProfileDialog;
 import view.page.LoginPanel;
 import view.page.MainMenuPanel;
 import view.page.ModePanel;
 import view.page.RegisterPanel;
-import view.dialog.PlayerProfileDialog;
 
 public final class LoginController implements ClientController.AuthListener {
-    private static final String ONLINE_DISCOVERY_URL =
-            "https://8080-agrgbtkaebt7b2jdv3pfvoyp2a.instabox.tech/endpoint.txt";
 
     private final ClientController clientController;
     private final MainFrame mainFrame;
@@ -72,6 +72,7 @@ public final class LoginController implements ClientController.AuthListener {
         mainMenuPanel.setOnJoinRoom(() -> joinRoom());
         mainMenuPanel.setOnLogout(() -> logout());
         mainMenuPanel.setOnProfile(() -> openOwnProfile());
+        mainMenuPanel.setOnLeaderboard(() -> openLeaderboard());
         clientController.setOnAvatarUpdated(avatarIndex -> mainMenuPanel.setProfileAvatarIndex(avatarIndex));
     }
 
@@ -182,6 +183,15 @@ public final class LoginController implements ClientController.AuthListener {
         dialog.setVisible(true);
     }
 
+    private void openLeaderboard() {
+        if (!clientController.isConnected()) {
+            mainMenuPanel.setStatus("Koneksi terputus. Silakan masuk kembali.", true);
+            return;
+        }
+        LeaderboardDialog dialog = new LeaderboardDialog(mainFrame, clientController);
+        dialog.setVisible(true);
+    }
+
     private void startHostServer() {
         if (modePanel.isOnlineMode()) {
             modePanel.showMessage("Server Host lokal hanya tersedia pada mode LAN.");
@@ -286,7 +296,15 @@ public final class LoginController implements ClientController.AuthListener {
             return false;
         }
         String ip = modePanel.getServerIp();
-        return ip.isEmpty() || ip.endsWith(".pinggy-free.link");
+        if (ip.isEmpty()) {
+            return true;
+        }
+        for (String suffix : AppConfig.getOnlineAutoDiscoverSuffixes()) {
+            if (ip.endsWith(suffix)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void connectAndSend(Runnable sendAction) {
@@ -407,7 +425,7 @@ public final class LoginController implements ClientController.AuthListener {
     }
 
     private static String fetchOnlineEndpoint() throws IOException {
-        HttpURLConnection conn = (HttpURLConnection) URI.create(ONLINE_DISCOVERY_URL).toURL().openConnection();
+        HttpURLConnection conn = (HttpURLConnection) URI.create(AppConfig.getOnlineDiscoveryUrl()).toURL().openConnection();
         conn.setConnectTimeout(5000);
         conn.setReadTimeout(5000);
         conn.setRequestMethod("GET");

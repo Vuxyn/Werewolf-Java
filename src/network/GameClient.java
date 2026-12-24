@@ -4,11 +4,12 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.PrintWriter;
-
-import java.net.InetSocketAddress;
 import java.net.Socket;
-
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import util.AppConfig;
 
 public class GameClient implements Runnable {
 
@@ -17,6 +18,7 @@ public class GameClient implements Runnable {
     private PrintWriter writer;
 
     private Thread readerThread;
+    private ScheduledExecutorService heartbeatExecutor;
 
     private volatile boolean connected;
     private volatile boolean intentionalDisconnect;
@@ -40,10 +42,10 @@ public class GameClient implements Runnable {
 
         intentionalDisconnect = false;
         int myConnectionId = ++connectionId;
-        Socket newSocket = new Socket();
+        Socket newSocket = null;
         BufferedReader localReader;
         try {
-            newSocket.connect(new InetSocketAddress(host, port), 5000);
+            newSocket = SocketTransportFactory.createConnectedClientSocket(host, port, 5000);
 
             localReader = new BufferedReader(
                 new InputStreamReader(
@@ -62,10 +64,12 @@ public class GameClient implements Runnable {
             socket = newSocket;
             connected = true;
         } catch (IOException e) {
-            try {
-                newSocket.close();
-            } catch (IOException ignored) {
-                // Socket gagal dibuka.
+            if (newSocket != null) {
+                try {
+                    newSocket.close();
+                } catch (IOException ignored) {
+                    // Socket gagal dibuka.
+                }
             }
             socket = null;
             reader = null;
@@ -74,6 +78,8 @@ public class GameClient implements Runnable {
             throw e;
         }
 
+        startHeartbeat(myConnectionId);
+
         readerThread = new Thread(
             () -> readLoop(myConnectionId, localReader),
             "werewolf-client-reader"
@@ -81,6 +87,33 @@ public class GameClient implements Runnable {
 
         readerThread.setDaemon(true);
         readerThread.start();
+    }
+
+    private void startHeartbeat(int myConnectionId) {
+        stopHeartbeat();
+        int intervalMs = AppConfig.getHeartbeatIntervalMs();
+        heartbeatExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "werewolf-client-heartbeat");
+            t.setDaemon(true);
+            return t;
+        });
+        heartbeatExecutor.scheduleAtFixedRate(() -> {
+            if (!isCurrentConnection(myConnectionId)) {
+                return;
+            }
+            try {
+                send(new NetworkMessage(MessageType.PING, 0, 0, 0));
+            } catch (IOException e) {
+                // Akan ditangani oleh readLoop ketika koneksi terputus.
+            }
+        }, intervalMs, intervalMs, TimeUnit.MILLISECONDS);
+    }
+
+    private void stopHeartbeat() {
+        if (heartbeatExecutor != null) {
+            heartbeatExecutor.shutdownNow();
+            heartbeatExecutor = null;
+        }
     }
 
     public synchronized void send(NetworkMessage message) throws IOException {
@@ -107,6 +140,17 @@ public class GameClient implements Runnable {
             while (isCurrentConnection(myConnectionId) && localReader != null && (line = localReader.readLine()) != null) {
                 try {
                     NetworkMessage message = ProtocolParser.parse(line);
+                    if (message.getType() == MessageType.PONG) {
+                        continue;
+                    }
+                    if (message.getType() == MessageType.PING) {
+                        try {
+                            send(new NetworkMessage(MessageType.PONG, 0, 0, message.getRequestId()));
+                        } catch (IOException ignored) {
+                            // Abaikan jika gagal membalas PING.
+                        }
+                        continue;
+                    }
                     GameClientListener currentListener = listener;
                     if (currentListener != null) {
                         currentListener.onMessage(message);
@@ -147,6 +191,7 @@ public class GameClient implements Runnable {
 
     private synchronized void closeResources() {
         connected = false;
+        stopHeartbeat();
 
         try {
             if (socket != null) {

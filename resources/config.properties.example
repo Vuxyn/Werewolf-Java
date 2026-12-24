@@ -1,0 +1,23 @@
+# Salin file ini menjadi resources/config.properties untuk menyesuaikan konfigurasi lokal.
+# Anda juga dapat menentukan path file eksternal lewat -Dwerewolf.config=/path/config.properties.
+
+# Endpoint discovery untuk mode Play Online
+online.discovery.url=https://8080-agrgbtkaebt7b2jdv3pfvoyp2a.instabox.tech/endpoint.txt
+online.auto.discover.suffixes=.pinggy-free.link
+
+# Transport jaringan (set true untuk mengaktifkan TLS/SSLSocket)
+network.tls.enabled=false
+network.tls.keystore=
+network.tls.keystore.password=
+network.tls.truststore=
+network.tls.truststore.password=
+
+# Heartbeat & reconnect grace period
+network.heartbeat.interval.ms=10000
+network.heartbeat.timeout.ms=35000
+server.reconnect.grace.seconds=45
+
+# Rate limiting autentikasi
+auth.ratelimit.max.attempts=5
+auth.ratelimit.window.seconds=60
+auth.ratelimit.block.seconds=60

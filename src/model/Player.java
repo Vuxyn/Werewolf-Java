@@ -7,6 +7,7 @@ public class Player {
 
     private final int id;
     private final PlayerAccount account;
+    private final boolean bot;
     private volatile String displayName;
 
     private volatile boolean isHost;
@@ -22,14 +23,31 @@ public class Player {
             String displayName,
             boolean isHost
     ) {
+        this(id, account, displayName, isHost, false);
+    }
+
+    public Player(
+            int id,
+            PlayerAccount account,
+            String displayName,
+            boolean isHost,
+            boolean bot
+    ) {
         this.id = id;
         this.account = account;
+        this.bot = bot;
         this.displayName = displayName;
         this.isHost = isHost;
         this.alive = true;
-        this.avatarIndex = account == null ? 1 : ((account.getId() - 1) % 12) + 1;
+        this.avatarIndex = account == null
+            ? (Math.floorMod(id - 1, 12) + 1)
+            : (Math.floorMod(account.getId() - 1, 12) + 1);
         this.connectionStatus = ConnectionStatus.CONNECTED;
         this.role = null;
+    }
+
+    public boolean isBot() {
+        return bot;
     }
 
     public int getId() {

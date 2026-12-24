@@ -3,9 +3,14 @@ package service;
 import dao.PlayerProfileDaoImpl;
 import dao.contracts.PlayerProfileDao;
 import java.sql.SQLException;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import model.PlayerProfile;
+import util.AppLogger;
 
 public class PlayerProfileService {
+
+    private static final Logger LOGGER = AppLogger.getLogger(PlayerProfileService.class);
 
     private final PlayerProfileDao profileDao;
 
@@ -27,7 +32,7 @@ public class PlayerProfileService {
         try {
             return profileDao.findByAccountId(accountId);
         } catch (SQLException e) {
-            System.err.println("Gagal mengambil profil pemain: " + e.getMessage());
+            LOGGER.log(Level.WARNING, "Gagal mengambil profil pemain: " + e.getMessage(), e);
             return null;
         }
     }
@@ -39,7 +44,7 @@ public class PlayerProfileService {
         try {
             return profileDao.updateAvatarIndex(accountId, avatarIndex);
         } catch (SQLException e) {
-            System.err.println("Gagal memperbarui avatar pemain: " + e.getMessage());
+            LOGGER.log(Level.WARNING, "Gagal memperbarui avatar pemain: " + e.getMessage(), e);
             return false;
         }
     }

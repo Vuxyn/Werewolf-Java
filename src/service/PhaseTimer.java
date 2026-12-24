@@ -63,6 +63,28 @@ public class PhaseTimer {
         return true;
     }
 
+    public synchronized void triggerSoon(long delayMillis, Runnable onTimeout) {
+        stop();
+        this.remainingSeconds = 0;
+        this.running = true;
+        int myGen = ++generation;
+
+        timerThread = new Thread(() -> {
+            if (delayMillis > 0) {
+                try {
+                    Thread.sleep(delayMillis);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+            if (finishIfActive(myGen) && onTimeout != null) {
+                onTimeout.run();
+            }
+        }, "werewolf-phase-early-advance");
+        timerThread.setDaemon(true);
+        timerThread.start();
+    }
+
     public synchronized void stop() {
         generation++;
         running = false;

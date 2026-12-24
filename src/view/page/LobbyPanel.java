@@ -13,8 +13,6 @@ import java.awt.GridBagLayout;
 import java.awt.Insets;
 import java.awt.Toolkit;
 import java.awt.datatransfer.StringSelection;
-import java.awt.event.MouseAdapter;
-import java.awt.event.MouseEvent;
 import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -29,10 +27,10 @@ import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
-import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
 import javax.swing.border.EmptyBorder;
+import model.RoomSettings;
 import view.CircleAvatar;
 import view.PlayerViewData;
 import view.RoundedButton;
@@ -40,6 +38,7 @@ import view.RoundedPanel;
 import view.UiTheme;
 import view.dialog.ConfirmActionDialog;
 import view.dialog.PlayerProfileDialog;
+import view.dialog.RoomSettingsDialog;
 
 
 public class LobbyPanel extends JPanel {
@@ -59,12 +58,16 @@ public class LobbyPanel extends JPanel {
     private final JLabel playerCountLabel = new JLabel("0 / 12 PEMAIN");
     private final JLabel serverAddressLabel = new JLabel("Server belum terhubung");
     private final JLabel roomStatusLabel = new JLabel("MENUNGGU PEMAIN");
+    private final JLabel settingsSummaryLabel = new JLabel("Malam 45d | Diskusi 60d | Voting 30d");
     private final JLabel selectedInfoLabel = new JLabel("Belum ada pemain dipilih");
     private final JLabel statusLabel = new JLabel("Buat room atau gabung ke room teman.");
 
     private final RoundedButton copyCodeButton = new RoundedButton("Salin Kode");
     private final RoundedButton exitButton = new RoundedButton("Keluar Room");
     private final RoundedButton viewProfileButton = new RoundedButton("Lihat Profil");
+    private final RoundedButton settingsButton = new RoundedButton("Pengaturan");
+    private final RoundedButton addBotButton = new RoundedButton("+ Bot");
+    private final RoundedButton removeBotButton = new RoundedButton("- Bot");
     private final RoundedButton kickButton = new RoundedButton("Keluarkan Pemain");
     private final RoundedButton startButton = new RoundedButton("Mulai Pertandingan");
     private final RoundedButton sendChatButton = new RoundedButton("Kirim");
@@ -72,6 +75,8 @@ public class LobbyPanel extends JPanel {
     private int localPlayerId = -1;
     private int maxPlayers = 12;
     private int serverPlayerCount;
+    private int botCount;
+    private RoomSettings roomSettings = new RoomSettings();
     private String roomCode = "";
     private String roomStatus = "CLOSED";
     private String serverAddress = "";
@@ -131,6 +136,10 @@ public class LobbyPanel extends JPanel {
         serverAddressLabel.setFont(UiTheme.uiFont(Font.PLAIN, 11));
         serverAddressLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
 
+        settingsSummaryLabel.setForeground(UiTheme.GAME_TEXT_FOG);
+        settingsSummaryLabel.setFont(UiTheme.uiFont(Font.PLAIN, 11));
+        settingsSummaryLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
+
         copyCodeButton.applySecondaryColors();
         copyCodeButton.setBorder(new EmptyBorder(5, 10, 5, 10));
         copyCodeButton.setFont(UiTheme.uiFont(Font.BOLD, 11));
@@ -150,6 +159,8 @@ public class LobbyPanel extends JPanel {
         identity.add(roomInfo);
         identity.add(Box.createVerticalStrut(4));
         identity.add(serverAddressLabel);
+        identity.add(Box.createVerticalStrut(2));
+        identity.add(settingsSummaryLabel);
 
         roomStatusLabel.setForeground(UiTheme.GAME_SAGE);
         roomStatusLabel.setFont(UiTheme.uiFont(Font.BOLD, 11));
@@ -217,6 +228,9 @@ public class LobbyPanel extends JPanel {
         top.add(titleBar, BorderLayout.CENTER);
 
         viewProfileButton.applySecondaryColors();
+        settingsButton.applySecondaryColors();
+        addBotButton.applySecondaryColors();
+        removeBotButton.applySecondaryColors();
         kickButton.setColors(
             new Color(98, 30, 34),
             UiTheme.GAME_CRIMSON_BRIGHT,
@@ -246,9 +260,12 @@ public class LobbyPanel extends JPanel {
         startButton.setPreferredSize(new Dimension(220, 42));
         startButton.setFont(UiTheme.displayFont(Font.BOLD, 13));
 
-        JPanel actionButtons = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        JPanel actionButtons = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
         actionButtons.setOpaque(false);
         actionButtons.add(viewProfileButton);
+        actionButtons.add(settingsButton);
+        actionButtons.add(addBotButton);
+        actionButtons.add(removeBotButton);
         actionButtons.add(kickButton);
 
         JPanel bottomControls = new JPanel(new BorderLayout(8, 0));
@@ -267,6 +284,9 @@ public class LobbyPanel extends JPanel {
         panel.add(footer, BorderLayout.SOUTH);
 
         viewProfileButton.addActionListener(e -> openSelectedProfile());
+        settingsButton.addActionListener(e -> openRoomSettings());
+        addBotButton.addActionListener(e -> controller.addBot());
+        removeBotButton.addActionListener(e -> controller.removeBot());
         kickButton.addActionListener(e -> kickSelectedPlayers());
         startButton.addActionListener(e -> toggleStartCountdown());
 
@@ -367,6 +387,23 @@ public class LobbyPanel extends JPanel {
         updateControls();
     }
 
+    public void updateRoomSettings(RoomSettings settings, int bots) {
+        if (settings != null) {
+            this.roomSettings = settings;
+            this.maxPlayers = settings.getMaxPlayers();
+        }
+        this.botCount = Math.max(0, bots);
+        playerCountLabel.setText(getDisplayedPlayerCount() + " / " + this.maxPlayers + " PEMAIN");
+        settingsSummaryLabel.setText(
+            "Malam " + roomSettings.getNightDurationSeconds() + "d | Diskusi "
+                + roomSettings.getDiscussionDurationSeconds() + "d | Voting "
+                + roomSettings.getVotingDurationSeconds() + "d"
+                + (roomSettings.isEarlyAdvanceEnabled() ? " | Auto-Lanjut" : "")
+                + (botCount > 0 ? " | Bot: " + botCount : "")
+        );
+        updateControls();
+    }
+
     public void beginPlayerSnapshot() {
         players.clear();
         selectedPlayerIds.clear();
@@ -419,11 +456,14 @@ public class LobbyPanel extends JPanel {
         roomCode = "";
         roomStatus = "CLOSED";
         serverPlayerCount = 0;
+        botCount = 0;
+        roomSettings = new RoomSettings();
         selectedPlayerIds.clear();
         players.clear();
         roomCodeLabel.setText("KODE ROOM: -");
         playerCountLabel.setText("0 / 12 PEMAIN");
         roomStatusLabel.setText("BELUM MEMILIKI ROOM");
+        settingsSummaryLabel.setText("Malam 45d | Diskusi 60d | Voting 30d");
         chatArea.setText("Anda telah keluar dari room.\n\nBuat room atau gabung melalui menu utama.");
         statusLabel.setText("Buat room atau gabung menggunakan kode dari Host.");
         renderPlayerGrid();
@@ -496,82 +536,35 @@ public class LobbyPanel extends JPanel {
 
     private RoundedPanel createPlayerCard(PlayerViewData player) {
         boolean initiallySelected = selectedPlayerIds.contains(player.getId());
-        RoundedPanel card = new RoundedPanel(new BorderLayout(0, 6), UiTheme.GAME_CARD_NIGHT, UiTheme.GAME_BORDER_ASH, 12, 1.2f);
-        card.setBorder(new EmptyBorder(10, 10, 8, 10));
-        card.setPreferredSize(new Dimension(190, 110));
-        card.setMinimumSize(new Dimension(160, 100));
-        card.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-        card.setToolTipText(buildPlayerTooltip(player));
-
-        ImageIcon avatarIcon = UiTheme.loadVillagerAvatarByIndex(player.getAvatarIndex(), 54);
-        Color ringColor = initiallySelected ? UiTheme.GAME_BRONZE_BRIGHT : new Color(96, 86, 98);
-        CircleAvatar avatar = new CircleAvatar(
-            avatarIcon == null ? null : avatarIcon.getImage(),
-            54,
-            ringColor,
-            initiallySelected ? 2.0f : 1.4f
+        return LobbyPlayerCardFactory.createCard(
+            player,
+            initiallySelected,
+            this::togglePlayerSelection,
+            this::openPlayerProfile
         );
-
-        JPanel avatarHolder = new JPanel(new FlowLayout(FlowLayout.CENTER, 0, 0));
-        avatarHolder.setOpaque(false);
-        avatarHolder.add(avatar);
-
-        RoundedPanel namePlate = new RoundedPanel(new BorderLayout(), new Color(12, 10, 13, 195), UiTheme.withAlpha(UiTheme.GAME_BORDER_ASH, 145), 7, 1f);
-        namePlate.setBorder(new EmptyBorder(3, 6, 3, 6));
-        JLabel nameLabel = new JLabel(player.getName(), SwingConstants.CENTER);
-        nameLabel.setFont(UiTheme.uiFont(Font.BOLD, 12));
-        nameLabel.setForeground(UiTheme.GAME_TEXT_BONE);
-        if (player.isHost()) {
-            nameLabel.setIcon(UiTheme.loadIcon("host_crown.png", 13));
-            nameLabel.setIconTextGap(5);
-        }
-        namePlate.add(nameLabel, BorderLayout.CENTER);
-
-        card.add(avatarHolder, BorderLayout.CENTER);
-        card.add(namePlate, BorderLayout.SOUTH);
-        applyPlayerCardStyle(card, avatar, initiallySelected);
-
-        card.addMouseListener(new MouseAdapter() {
-            @Override
-            public void mousePressed(MouseEvent event) {
-                if (event.getButton() != MouseEvent.BUTTON1) {
-                    return;
-                }
-                if (event.getClickCount() >= 2) {
-                    openPlayerProfile(player.getId());
-                    return;
-                }
-                togglePlayerSelection(player.getId(), card, avatar);
-            }
-        });
-
-        return card;
     }
 
     private void togglePlayerSelection(int playerId, RoundedPanel card, CircleAvatar avatar) {
         if (!selectedPlayerIds.add(playerId)) {
             selectedPlayerIds.remove(playerId);
         }
-        applyPlayerCardStyle(card, avatar, selectedPlayerIds.contains(playerId));
+        LobbyPlayerCardFactory.applyCardStyle(card, avatar, selectedPlayerIds.contains(playerId));
         selectedInfoLabel.setText(selectedPlayerIds.size() + " pemain dipilih");
         updateControls();
     }
 
-    private String buildPlayerTooltip(PlayerViewData player) {
-        String status = player.isConnected() ? "Terhubung" : "Terputus";
-        String host = player.isHost() ? " [HOST]" : "";
-        return player.getName() + host + " (@" + player.getUsername() + ") - " + status
-            + ". Klik untuk memilih, klik dua kali untuk melihat profil.";
-    }
-
-    private void applyPlayerCardStyle(RoundedPanel card, CircleAvatar avatar, boolean selected) {
-        if (selected) {
-            card.setStyle(UiTheme.GAME_CRIMSON_CARD, UiTheme.GAME_BRONZE_BRIGHT, 2.0f);
-            avatar.setRing(UiTheme.GAME_BRONZE_BRIGHT, 2.0f);
+    private void openRoomSettings() {
+        if (!controller.isLocalHost()) {
+            showStatus("Hanya Host yang dapat mengubah pengaturan room.");
             return;
         }
-        card.setStyle(UiTheme.withAlpha(UiTheme.GAME_CARD_NIGHT, 224), UiTheme.GAME_BORDER_ASH, 1.2f);
-        avatar.setRing(new Color(96, 86, 98), 1.4f);
+        RoomSettingsDialog dialog = new RoomSettingsDialog(
+            SwingUtilities.getWindowAncestor(this),
+            roomSettings,
+            getDisplayedPlayerCount(),
+            updated -> controller.updateRoomSettings(updated)
+        );
+        dialog.setVisible(true);
     }
 
     // Profil, kick, countdown, chat, dan tombol keluar.
@@ -745,7 +738,7 @@ public class LobbyPanel extends JPanel {
                 this,
                 "Keluar Room",
                 controller.isLocalHost()
-                    ? "Keluar sebagai Host akan menutup room untuk semua pemain. Lanjutkan?"
+                    ? "Keluar sebagai Host akan memindahkan Host ke pemain lain (atau menutup room jika kosong). Lanjutkan?"
                     : "Kamu akan meninggalkan room. Lanjutkan?")) {
             cancelStartCountdown(null);
             if (onLogout != null) {
@@ -773,9 +766,16 @@ public class LobbyPanel extends JPanel {
         viewProfileButton.setVisible(exactlyOneSelected);
         viewProfileButton.setEnabled(exactlyOneSelected);
 
+        settingsButton.setVisible(host);
+        settingsButton.setEnabled(host && !startCountdownActive);
+        addBotButton.setVisible(host);
+        addBotButton.setEnabled(host && !startCountdownActive && getDisplayedPlayerCount() < maxPlayers);
+        removeBotButton.setVisible(host);
+        removeBotButton.setEnabled(host && !startCountdownActive && botCount > 0);
+
         kickButton.setVisible(host);
         kickButton.setEnabled(host && hasKickableSelection());
-        kickButton.setText("Keluarkan Pemain (" + countKickableSelection() + ")");
+        kickButton.setText("Keluarkan (" + countKickableSelection() + ")");
 
         startButton.setVisible(host);
         startButton.setEnabled(host && (startCountdownActive || controller.canStartMatch()));

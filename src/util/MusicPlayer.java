@@ -11,6 +11,7 @@ import java.net.URL;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.logging.Logger;
 import javax.sound.sampled.AudioFormat;
 import javax.sound.sampled.AudioInputStream;
 import javax.sound.sampled.AudioSystem;
@@ -33,6 +34,7 @@ public final class MusicPlayer {
     public static final String TRACK_VILLAGE_WIN = "sounds/village-win.ogg";
 
     private static final float DEFAULT_VOLUME = 0.65f;
+    private static final Logger LOGGER = AppLogger.getLogger(MusicPlayer.class);
     private static MusicPlayer instance;
 
     private final ExecutorService audioExecutor;
@@ -276,7 +278,7 @@ public final class MusicPlayer {
     private Clip loadClip(String relativePath) {
         try (InputStream raw = openResourceStream(relativePath)) {
             if (raw == null) {
-                System.err.println("File audio tidak ditemukan: " + relativePath);
+                LOGGER.warning("File audio tidak ditemukan: " + relativePath);
                 return null;
             }
             try (BufferedInputStream buffered = new BufferedInputStream(raw);
@@ -316,11 +318,11 @@ public final class MusicPlayer {
         } catch (LineUnavailableException | IllegalArgumentException e) {
             if (!audioUnavailableLogged) {
                 audioUnavailableLogged = true;
-                System.err.println("Perangkat audio tidak tersedia: " + e.getMessage());
+                LOGGER.warning("Perangkat audio tidak tersedia: " + e.getMessage());
             }
             return null;
         } catch (UnsupportedAudioFileException | IOException e) {
-            System.err.println("Gagal memuat audio " + relativePath + ": " + e.getMessage());
+            LOGGER.warning("Gagal memuat audio " + relativePath + ": " + e.getMessage());
             return null;
         }
     }

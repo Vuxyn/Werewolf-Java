@@ -171,10 +171,11 @@ flowchart LR
 
 ### Fitur Pendukung
 
-- **Akun & Profil Pemain**: Registrasi dan login dengan hash password SHA-256 + salt tersimpan di MySQL melalui pola DAO (Interface + Impl).
-- **Room & Lobby**: Host membuat room dengan kode 6 digit, mengelola daftar pemain (termasuk mengeluarkan pemain), dan memulai pertandingan saat minimal 6 pemain terhubung.
+- **Akun & Profil Pemain**: Registrasi dan login dengan hash password `PBKDF2WithHmacSHA256` (210.000 iterasi + salt 16 byte) dilengkapi rate limiting autentikasi, tersimpan di MySQL melalui pola DAO (Interface + Impl) dengan connection pooling.
+- **Multi-Room, Pengaturan Room & Bot Latihan**: Dedicated Server mendukung banyak room aktif secara paralel. Host dapat mengatur durasi fase malam/diskusi/voting, batas maksimal pemain, percepatan fase otomatis (early phase advance), serta menambah/mengurangi Bot AI untuk mode latihan.
+- **Ketahanan Koneksi (Heartbeat, Reconnect & Host Migration)**: Koneksi client-server memakai heartbeat `PING`/`PONG`, mendukung opsi enkripsi TLS (`SSLSocket`) melalui `config.properties`, menyediakan grace period reconnect jika pemain terputus saat match, serta memindahkan status Host otomatis saat Host meninggalkan lobby.
 - **Chat Multi-Kanal**: Kanal `PUBLIC` (diskusi siang), `WEREWOLF` (malam), `GHOST` (pemain gugur saat match aktif), dan `SYSTEM_LOG` (kronik desa read-only).
-- **Persistensi Match & Statistik**: Hasil pertandingan, partisipan, dan statistik pemain disimpan ke MySQL lewat transaksi JDBC (`commit` & `rollback`).
+- **Persistensi Match, Papan Peringkat & Riwayat**: Hasil pertandingan, partisipan, statistik pemain, papan peringkat (`LeaderboardDialog`), serta riwayat pertandingan per pemain di `PlayerProfileDialog` terhubung ke MySQL lewat transaksi JDBC (`commit` & `rollback`).
 
 ---
 
@@ -196,7 +197,7 @@ Secara garis besar, seluruh peran yang akan ditetapkan nantinya terbagi ke dalam
 
 ## Di Balik Layar (Teknis & Proyek OOP)
 
-Proyek ini dikembangkan untuk mata kuliah **Pemrograman Berorientasi Objek (OOP)** menggunakan **Plain Java (JDK 11+)** tanpa Maven/Gradle, menggabungkan prinsip **Clean Architecture (Uncle Bob)** dengan pola **MVC (`model`, `view`, `controller`)** yang sederhana dan dangkal.
+Proyek ini dikembangkan untuk mata kuliah **Pemrograman Berorientasi Objek (OOP)** menggunakan **Java (JDK 11+)** dengan dukungan build **Maven (`pom.xml`) + JUnit 5 + GitHub Actions CI** maupun kompilasi langsung `javac`, menggabungkan prinsip **Clean Architecture (Uncle Bob)** dengan pola **MVC (`model`, `view`, `controller`)** yang sederhana dan dangkal.
 
 ```mermaid
 flowchart LR
@@ -214,32 +215,37 @@ flowchart LR
 
 ```text
 Werewolf-Java/
+├── .github/workflows/ci.yml     # GitHub Actions CI (Maven test & javac check)
 ├── .gitignore
-├── GEMINI.md                    # Aturan gaya penulisan repository
+├── pom.xml                      # Konfigurasi build Maven & JUnit 5
 ├── README.md
-├── docs/                        # Dokumentasi arsitektur, PRD, algoritma, wireframe & UML
+├── RUN.md
+├── UML.drawio                   # Diagram UML proyek
+├── docs/                        # Dokumentasi arsitektur, PRD, algoritma & wireframe
 │   └── README.md
-├── lib/                         # Driver eksternal (mysql-connector-j-*.jar)
-├── resources/                   # Aset (logo, avatar, ikon UI, latar) & konfigurasi koneksi DB
+├── lib/                         # Driver eksternal (mysql-connector-j-*.jar, VorbisSPI)
+├── resources/                   # Aset (logo, avatar, ikon UI, latar, audio) & template konfigurasi
 │   ├── avatars/                 # roles/, villagers/, & spritesheets/ (512x512)
 │   ├── backgrounds/             # Latar lobby (01), malam (02), siang (03), menu (04), fajar (05)
 │   ├── icons/                   # Ikon atomik UI (fase, timer, host, chat, kronik, kemenangan)
 │   ├── Werewolf Hollow Night Logo.png
-│   └── db.properties.example    # Template konfigurasi MySQL lokal
+│   ├── config.properties.example # Template konfigurasi online, TLS, heartbeat & rate limit
+│   └── db.properties.example    # Template konfigurasi MySQL lokal & connection pool
 ├── sql/                         # Skrip DDL skema tabel MySQL (schema.sql)
+├── test/                        # Unit & integration test (JUnit 5)
 └── src/
     ├── Main.java                # Entry point aplikasi desktop GUI (Play Online & LAN Host)
     ├── ServerMain.java          # Entry point Dedicated Server tanpa GUI (untuk VPS / SSH)
-    ├── model/                   # [M] Pure OOP Entities, contracts/, enums/, roles/
-    ├── service/                 # [Use Case] GameEngine, PhaseTimer, Account/Room/ChatService
-    ├── dao/                     # [DAO / JDBC] BaseDao, DatabaseManager, *DaoImpl
-    │   └── contracts/           # Interface CRUD DAO (PlayerDao, MatchDao, StatisticsDao)
-    ├── controller/              # [C] Login/Host/ClientController & ClientSession (EDT)
-    ├── view/                    # [V] MainFrame, PlayerViewData, UiTheme
-    │   ├── page/                # SplashPanel, ModePanel, LoginPanel, RegisterPanel, MainMenuPanel, LobbyPanel & GamePanel
-    │   └── dialog/              # Dialog (ConfirmAction, CreateJoinRoom, Dawn, Log, Reveal)
-    ├── network/                 # [LAN Socket] GameServer, ClientHandler, GameClient, Router, Broadcaster
-    └── util/                    # Helper (PasswordUtil SHA-256, ValidationUtil)
+    ├── model/                   # [M] Pure OOP Entities, RoomSettings, contracts/, enums/, roles/ (RoleRegistry)
+    ├── service/                 # [Use Case] GameEngine, PhaseTimer, BotAiService, Leaderboard/Account/Room/ChatService
+    ├── dao/                     # [DAO / JDBC] BaseDao, DatabaseManager (Connection Pool), *DaoImpl
+    │   └── contracts/           # Interface CRUD DAO (PlayerDao, MatchDao, StatisticsDao, PlayerProfileDao)
+    ├── controller/              # [C] Login/Host/ClientController, ClientMessageDispatcher & ClientSession (EDT)
+    ├── view/                    # [V] MainFrame, PlayerViewData, UiTheme, UiAssets
+    │   ├── page/                # Splash, Mode, Login, Register, MainMenu, Lobby (+CardFactory), Game (+StagePlayerCard)
+    │   └── dialog/              # Dialog (Leaderboard, RoomSettings, PlayerProfile, Confirm, Dawn, Log, Reveal, Seer)
+    ├── network/                 # [Socket/TLS] GameServer (Multi-Room), RoomRuntime, SocketTransportFactory, ClientHandler, GameClient
+    └── util/                    # Helper (AppConfig, AppLogger, AuthRateLimiter, PasswordUtil PBKDF2, ValidationUtil, MusicPlayer)
 ```
 
 <details>
@@ -257,11 +263,10 @@ Werewolf-Java/
 
 </details>
 
-### Dokumentasi UML ([`docs/`](docs/README.md))
+### Dokumentasi UML ([`UML.drawio`](UML.drawio) & [`docs/`](docs/README.md))
 
-- [ ] **Use Case Diagram**
-- [ ] **Entity Relationship Diagram (ERD)**
-- [ ] **Class Diagram**
+- [x] **UML Diagram Sumber (`UML.drawio`)**
+- [x] **Arsitektur, PRD & Algoritma (`docs/ARCHITECTURE.md`, `docs/PRD.md`, `docs/ALGORITHMS.md`)**
 
 ---
 

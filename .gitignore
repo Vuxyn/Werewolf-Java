@@ -3,6 +3,8 @@
 bin/
 out/
 build/
+target/
+.gradle/
 release/
 
 # Packaged archives (keep JDBC driver jars inside lib/)
@@ -13,6 +15,7 @@ release/
 
 # Local database credentials & environment files
 resources/db.properties
+resources/config.properties
 .env
 *.local
 
@@ -25,11 +28,13 @@ resources/db.properties
 .project
 nbproject/private/
 
-# OS & Crash Logs
+# OS, Office temp locks & Crash Logs
 .DS_Store
 Thumbs.db
 desktop.ini
+~$*
 *.log
+*.log.*
 hs_err_pid*
 replay_pid*
 

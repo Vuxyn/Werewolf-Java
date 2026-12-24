@@ -10,6 +10,7 @@ import java.sql.Timestamp;
 import java.sql.Types;
 import java.util.ArrayList;
 import java.util.List;
+import model.MatchHistoryEntry;
 import model.MatchResult;
 import model.enums.Faction;
 import model.enums.MatchOutcome;
@@ -49,6 +50,13 @@ public class MatchDaoImpl extends BaseDao implements MatchDao {
             + "JOIN match_participants p ON p.match_id = m.match_id "
             + "WHERE p.account_id = ? "
             + "ORDER BY m.finished_at DESC, m.match_id DESC";
+    private static final String SQL_FIND_DETAILED_HISTORY =
+            "SELECT m.match_id, m.winner, m.outcome, m.started_at, m.finished_at, "
+            + "m.total_rounds, m.duration_seconds, p.role_type, p.faction, p.individual_result "
+            + "FROM matches m "
+            + "JOIN match_participants p ON p.match_id = m.match_id "
+            + "WHERE p.account_id = ? "
+            + "ORDER BY m.finished_at DESC, m.match_id DESC LIMIT ?";
 
     @Override
     public boolean insert(MatchResult result) throws SQLException {
@@ -155,6 +163,40 @@ public class MatchDaoImpl extends BaseDao implements MatchDao {
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     history.add(mapMatch(rs));
+                }
+            }
+        }
+        return history;
+    }
+
+    @Override
+    public ArrayList<MatchHistoryEntry> getDetailedHistory(int accountId, int limit) throws SQLException {
+        ValidationUtil.checkPositive(accountId, "Account ID must be positive.");
+        ValidationUtil.checkRange(limit, 1, 100, "History limit must be between 1 and 100.");
+        ArrayList<MatchHistoryEntry> history = new ArrayList<>();
+        try (Connection conn = DatabaseManager.getConnection();
+                PreparedStatement ps = conn.prepareStatement(SQL_FIND_DETAILED_HISTORY)) {
+            ps.setInt(1, accountId);
+            ps.setInt(2, limit);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    Timestamp startedAt = rs.getTimestamp("started_at");
+                    Timestamp finishedAt = rs.getTimestamp("finished_at");
+                    String winnerText = rs.getString("winner");
+                    String roleText = rs.getString("role_type");
+                    String factionText = rs.getString("faction");
+                    history.add(new MatchHistoryEntry(
+                        rs.getInt("match_id"),
+                        winnerText == null ? null : Faction.valueOf(winnerText),
+                        MatchOutcome.valueOf(rs.getString("outcome")),
+                        startedAt == null ? null : startedAt.toLocalDateTime(),
+                        finishedAt == null ? null : finishedAt.toLocalDateTime(),
+                        rs.getInt("total_rounds"),
+                        rs.getLong("duration_seconds"),
+                        roleText == null ? null : RoleType.valueOf(roleText),
+                        factionText == null ? null : Faction.valueOf(factionText),
+                        rs.getString("individual_result")
+                    ));
                 }
             }
         }

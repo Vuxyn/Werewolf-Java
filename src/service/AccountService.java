@@ -4,11 +4,15 @@ import dao.PlayerDaoImpl;
 import dao.contracts.PlayerDao;
 import java.sql.SQLException;
 import java.util.Arrays;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import model.PlayerAccount;
 import model.enums.AccountStatus;
+import util.AppLogger;
 import util.PasswordUtil;
 
 public class AccountService {
+    private static final Logger LOGGER = AppLogger.getLogger(AccountService.class);
     private static final int MIN_PASSWORD_LENGTH = 6;
     private static final int MAX_USERNAME_LENGTH = 50;
     private static final int MAX_DISPLAY_NAME_LENGTH = 80;
@@ -52,7 +56,7 @@ public class AccountService {
 
             return account;
         } catch (SQLException e) {
-            System.err.println("Gagal autentikasi akun: " + e.getMessage());
+            LOGGER.log(Level.WARNING, "Gagal autentikasi akun: " + e.getMessage(), e);
             return null;
         } finally {
             Arrays.fill(passwordChars, '\0');
@@ -107,7 +111,7 @@ public class AccountService {
             }
             return created;
         } catch (SQLException e) {
-            System.err.println("Gagal mendaftarkan akun: " + e.getMessage());
+            LOGGER.log(Level.WARNING, "Gagal mendaftarkan akun: " + e.getMessage(), e);
             return null;
         } finally {
             Arrays.fill(passwordChars, '\0');

@@ -1,38 +1,57 @@
 package network;
 
+import dao.DatabaseManager;
+import dao.contracts.MatchDao;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
-
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import model.Player;
 import model.PlayerAccount;
 import model.Room;
+import model.enums.ConnectionStatus;
 import model.enums.RoomStatus;
-
 import service.AccountService;
+import service.BotAiService;
 import service.ChatService;
 import service.GameEngine;
-import service.RoomService;
+import service.LeaderboardService;
 import service.PlayerProfileService;
+import service.RoomService;
+import util.AppConfig;
+import util.AppLogger;
+import util.AuthRateLimiter;
 
 public class GameServer {
 
     public static final int DEFAULT_PORT = 5000;
+    private static final Logger LOGGER = AppLogger.getLogger(GameServer.class);
 
     private final RoomService roomService;
-    private final GameEngine gameEngine;
-    private final ServerGameBroadcaster broadcaster;
+    private final GameEngine templateGameEngine;
+    private final MatchDao matchDao;
     private final ServerMessageRouter router;
     private final PlayerProfileService profileService;
+    private final LeaderboardService leaderboardService;
+    private final AuthRateLimiter authRateLimiter;
 
     private final ArrayList<ClientHandler> clients;
+    private final Map<Integer, RoomRuntime> roomRuntimes;
+    private final Map<Integer, ScheduledFuture<?>> pendingDisconnectTimers;
+    private final ScheduledExecutorService reconnectScheduler;
 
     private ServerSocket serverSocket;
     private Thread acceptThread;
 
     private volatile boolean running;
-
     private int nextPlayerId;
 
     public GameServer(
@@ -47,31 +66,32 @@ public class GameServer {
         }
 
         this.roomService = roomService;
-        this.gameEngine = gameEngine;
-
-        ChatService existingChatService = gameEngine.getChatService();
-        ChatService chatService = existingChatService != null
-                ? existingChatService
-                : new ChatService();
+        this.templateGameEngine = gameEngine;
+        this.matchDao = gameEngine.getMatchDao();
 
         this.clients = new ArrayList<>();
+        this.roomRuntimes = new ConcurrentHashMap<>();
+        this.pendingDisconnectTimers = new ConcurrentHashMap<>();
+        this.reconnectScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "werewolf-reconnect-grace");
+            t.setDaemon(true);
+            return t;
+        });
+
         this.running = false;
         this.nextPlayerId = 0;
 
-        this.broadcaster = new ServerGameBroadcaster(this, roomService, gameEngine, chatService);
         this.profileService = new PlayerProfileService();
+        this.leaderboardService = new LeaderboardService();
+        this.authRateLimiter = new AuthRateLimiter();
         this.router = new ServerMessageRouter(
             this,
             accountService,
             roomService,
-            gameEngine,
-            chatService,
-            broadcaster,
-            profileService
+            profileService,
+            leaderboardService,
+            authRateLimiter
         );
-
-        // Server menerima event dari GameEngine.
-        this.gameEngine.setEventListener(broadcaster);
     }
 
     public synchronized void startServer() throws IOException {
@@ -83,7 +103,7 @@ public class GameServer {
             return;
         }
 
-        serverSocket = new ServerSocket(port);
+        serverSocket = SocketTransportFactory.createServerSocket(port);
         running = true;
 
         acceptThread = new Thread(
@@ -93,6 +113,7 @@ public class GameServer {
 
         acceptThread.setDaemon(true);
         acceptThread.start();
+        LOGGER.info("GameServer aktif di port " + port + " (TLS=" + AppConfig.isTlsEnabled() + ").");
     }
 
     private void acceptConnections() {
@@ -121,9 +142,7 @@ public class GameServer {
                     }
                 }
                 if (running) {
-                    System.err.println(
-                        "Gagal menerima koneksi: " + e.getMessage()
-                    );
+                    LOGGER.log(Level.WARNING, "Gagal menerima koneksi: " + e.getMessage(), e);
                 }
             }
         }
@@ -131,14 +150,25 @@ public class GameServer {
 
     public synchronized void stopServer() {
         running = false;
-        gameEngine.getPhaseTimer().stop();
+        templateGameEngine.getPhaseTimer().stop();
+
+        for (ScheduledFuture<?> timer : pendingDisconnectTimers.values()) {
+            timer.cancel(false);
+        }
+        pendingDisconnectTimers.clear();
+        reconnectScheduler.shutdownNow();
+
+        for (RoomRuntime runtime : roomRuntimes.values()) {
+            runtime.stop();
+        }
+        roomRuntimes.clear();
 
         try {
             if (serverSocket != null) {
                 serverSocket.close();
             }
         } catch (IOException e) {
-            System.err.println("Gagal menutup server socket.");
+            LOGGER.warning("Gagal menutup server socket: " + e.getMessage());
         }
 
         ArrayList<ClientHandler> copy = snapshotClients();
@@ -148,6 +178,8 @@ public class GameServer {
         for (ClientHandler client : copy) {
             client.closeConnection();
         }
+
+        DatabaseManager.shutdownPool();
     }
 
     public boolean isRunning() {
@@ -156,6 +188,57 @@ public class GameServer {
 
     public void handleMessage(ClientHandler handler, NetworkMessage message) {
         router.route(handler, message);
+    }
+
+    RoomRuntime getOrCreateRuntime(Room room) {
+        if (room == null) {
+            return null;
+        }
+        return roomRuntimes.computeIfAbsent(room.getId(), id -> {
+            ChatService chat = new ChatService();
+            GameEngine engine = new GameEngine(null, chat, matchDao);
+            engine.applySettings(room.getSettings());
+            BotAiService botAi = new BotAiService();
+            ServerGameBroadcaster broadcaster = new ServerGameBroadcaster(
+                this,
+                room,
+                roomService,
+                engine,
+                chat,
+                botAi
+            );
+            return new RoomRuntime(room, engine, chat, broadcaster, botAi);
+        });
+    }
+
+    RoomRuntime getRuntime(Room room) {
+        return room == null ? null : roomRuntimes.get(room.getId());
+    }
+
+    void cleanupClosedRoom(int roomId) {
+        RoomRuntime removed = roomRuntimes.remove(roomId);
+        if (removed != null) {
+            removed.stop();
+        }
+    }
+
+    synchronized Player createBotPlayer(Room room) {
+        int botIndex = room == null ? 0 : room.getBotCount();
+        String name = BotAiService.nextBotName(botIndex);
+        while (room != null && hasDisplayName(room, name)) {
+            botIndex++;
+            name = BotAiService.nextBotName(botIndex);
+        }
+        return new Player(++nextPlayerId, null, name, false, true);
+    }
+
+    private static boolean hasDisplayName(Room room, String name) {
+        for (Player existing : room.getPlayers()) {
+            if (name.equalsIgnoreCase(existing.getDisplayName())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public void handleClientDisconnected(ClientHandler handler) {
@@ -172,19 +255,23 @@ public class GameServer {
             return;
         }
 
+        // Jika handler ini sudah digantikan oleh koneksi reconnect baru, abaikan.
+        ClientHandler activeHandler = findHandler(player.getId());
+        if (activeHandler != null && activeHandler != handler) {
+            return;
+        }
+
         Room room = roomService.getRoomForPlayer(player.getId());
         boolean wasPlaying = room != null && room.getStatus() == RoomStatus.PLAYING;
+        int previousHostId = room == null ? -1 : room.getHostPlayerId();
 
         roomService.handleDisconnect(player);
-
-        if (wasPlaying) {
-            gameEngine.handlePlayerDisconnect(player.getId());
-        }
 
         if (room == null) {
             return;
         }
 
+        RoomRuntime runtime = getRuntime(room);
         if (room.getStatus() == RoomStatus.CLOSED) {
             if (!wasPlaying) {
                 broadcastToRoom(
@@ -192,20 +279,80 @@ public class GameServer {
                     new NetworkMessage(
                         MessageType.ROOM_CLOSED,
                         0, 0, 0,
-                        "Host terputus. Room ditutup."
+                        "Seluruh pemain telah keluar. Room ditutup."
                     )
                 );
             }
+            cleanupClosedRoom(room.getId());
             return;
         }
 
-        broadcaster.addSystemLog(
-            room,
-            player.getDisplayName() + " terputus dari server."
-        );
-        broadcaster.sendRoomSnapshot(room);
-        if (wasPlaying) {
-            broadcaster.broadcastVoteSnapshot(room);
+        if (wasPlaying && runtime != null) {
+            int graceSeconds = AppConfig.getReconnectGraceSeconds();
+            int accountId = player.getAccount() == null ? -1 : player.getAccount().getId();
+            if (graceSeconds > 0 && accountId > 0 && !reconnectScheduler.isShutdown()) {
+                scheduleReconnectTimeout(room, runtime, player, accountId, graceSeconds);
+                runtime.getBroadcaster().addSystemLog(
+                    room,
+                    player.getDisplayName() + " terputus. Menunggu reconnect selama " + graceSeconds + " detik."
+                );
+                runtime.getBroadcaster().sendRoomSnapshot(room);
+                return;
+            }
+            runtime.getGameEngine().handlePlayerDisconnect(player.getId());
+        }
+
+        if (runtime != null) {
+            if (!wasPlaying && previousHostId != room.getHostPlayerId() && room.getHostPlayer() != null) {
+                runtime.getBroadcaster().addSystemLog(
+                    room,
+                    player.getDisplayName() + " terputus. Host dipindahkan ke "
+                        + room.getHostPlayer().getDisplayName() + "."
+                );
+            } else {
+                runtime.getBroadcaster().addSystemLog(
+                    room,
+                    player.getDisplayName() + " terputus dari server."
+                );
+            }
+            runtime.getBroadcaster().sendRoomSnapshot(room);
+            if (wasPlaying) {
+                runtime.getBroadcaster().broadcastVoteSnapshot(room);
+            }
+        }
+    }
+
+    private void scheduleReconnectTimeout(
+            Room room,
+            RoomRuntime runtime,
+            Player player,
+            int accountId,
+            int graceSeconds
+    ) {
+        cancelReconnectTimer(accountId);
+        ScheduledFuture<?> future = reconnectScheduler.schedule(() -> {
+            pendingDisconnectTimers.remove(accountId);
+            if (!running || player.isConnected() || room.getStatus() != RoomStatus.PLAYING) {
+                return;
+            }
+            runtime.getGameEngine().handlePlayerDisconnect(player.getId());
+            runtime.getBroadcaster().addSystemLog(
+                room,
+                player.getDisplayName() + " gagal reconnect tepat waktu dan dinyatakan gugur."
+            );
+            runtime.getBroadcaster().sendRoomSnapshot(room);
+            runtime.getBroadcaster().broadcastVoteSnapshot(room);
+        }, graceSeconds, TimeUnit.SECONDS);
+        pendingDisconnectTimers.put(accountId, future);
+    }
+
+    void cancelReconnectTimer(int accountId) {
+        if (accountId <= 0) {
+            return;
+        }
+        ScheduledFuture<?> existing = pendingDisconnectTimers.remove(accountId);
+        if (existing != null) {
+            existing.cancel(false);
         }
     }
 
@@ -223,7 +370,8 @@ public class GameServer {
             Player player = client.getPlayer();
             if (player != null
                     && player.getAccount() != null
-                    && player.getAccount().getId() == accountId) {
+                    && player.getAccount().getId() == accountId
+                    && client.isRunning()) {
                 return true;
             }
         }
@@ -238,6 +386,21 @@ public class GameServer {
         if (account != null && isAccountLoggedIn(account.getId())) {
             return null;
         }
+
+        // Cek apakah pemain sedang dalam grace period reconnect pada pertandingan aktif.
+        if (account != null) {
+            Room existingRoom = roomService.findRoomByAccountId(account.getId());
+            if (existingRoom != null && existingRoom.getStatus() == RoomStatus.PLAYING) {
+                Player existingPlayer = existingRoom.findPlayerByAccountId(account.getId());
+                if (existingPlayer != null && !existingPlayer.isConnected()) {
+                    cancelReconnectTimer(account.getId());
+                    existingPlayer.setConnectionStatus(ConnectionStatus.CONNECTED);
+                    handler.setPlayer(existingPlayer);
+                    return existingPlayer;
+                }
+            }
+        }
+
         Player player = new Player(++nextPlayerId, account, displayName, false);
         handler.setPlayer(player);
         return player;
@@ -298,5 +461,9 @@ public class GameServer {
         if (handler != null) {
             handler.send(message);
         }
+    }
+
+    public int getActiveRoomRuntimeCount() {
+        return roomRuntimes.size();
     }
 }

@@ -5,8 +5,10 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.PrintWriter;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import model.Player;
+import util.AppConfig;
 
 public class ClientHandler extends Thread {
 
@@ -17,13 +19,14 @@ public class ClientHandler extends Thread {
     private PrintWriter writer;
 
     private volatile Player player;
-
     private volatile boolean running;
 
     public ClientHandler(GameServer server, Socket socket) throws IOException {
         this.server = server;
         this.socket = socket;
         setDaemon(true);
+
+        socket.setSoTimeout(AppConfig.getHeartbeatTimeoutMs());
 
         this.reader = new BufferedReader(
             new InputStreamReader(
@@ -49,9 +52,14 @@ public class ClientHandler extends Thread {
             while (running && (line = reader.readLine()) != null) {
                 try {
                     NetworkMessage message = ProtocolParser.parse(line);
-
+                    if (message.getType() == MessageType.PING) {
+                        send(new NetworkMessage(MessageType.PONG, 0, 0, message.getRequestId()));
+                        continue;
+                    }
+                    if (message.getType() == MessageType.PONG) {
+                        continue;
+                    }
                     server.handleMessage(this, message);
-
                 } catch (IllegalArgumentException e) {
                     send(new NetworkMessage(
                         MessageType.ERROR,
@@ -61,12 +69,21 @@ public class ClientHandler extends Thread {
                 }
             }
 
+        } catch (SocketTimeoutException e) {
+            // Heartbeat timeout, koneksi tidak responsif.
         } catch (IOException e) {
             // Client terputus.
         } finally {
             closeConnection();
             server.handleClientDisconnected(this);
         }
+    }
+
+    public String getRemoteAddress() {
+        if (socket == null || socket.getInetAddress() == null) {
+            return "unknown";
+        }
+        return socket.getInetAddress().getHostAddress();
     }
 
     public synchronized void send(NetworkMessage message) {

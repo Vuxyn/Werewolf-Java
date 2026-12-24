@@ -28,11 +28,13 @@ public final class MainMenuPanel extends JPanel {
     private final JTextField roomCodeField = new JTextField();
     private final RoundedButton createRoomButton = new RoundedButton("Buat Room");
     private final RoundedButton joinRoomButton = new RoundedButton("Gabung Room");
+    private final RoundedButton leaderboardButton = new RoundedButton("Papan Peringkat");
     private final RoundedButton logoutButton = new RoundedButton("Keluar Akun");
     private final Icon fallbackProfileIcon = UiTheme.loadRoleAvatar("UNKNOWN", 42);
     private final JButton profileButton = new JButton(fallbackProfileIcon);
     private Runnable onCreateRoom;
     private Runnable onJoinRoom;
+    private Runnable onLeaderboard;
     private Runnable onLogout;
     private Runnable onProfile;
 
@@ -49,6 +51,7 @@ public final class MainMenuPanel extends JPanel {
         createRoomButton.addActionListener(event -> runCallback(onCreateRoom));
         joinRoomButton.addActionListener(event -> runCallback(onJoinRoom));
         roomCodeField.addActionListener(event -> runCallback(onJoinRoom));
+        leaderboardButton.addActionListener(event -> runCallback(onLeaderboard));
         logoutButton.addActionListener(event -> runCallback(onLogout));
         profileButton.addActionListener(event -> runCallback(onProfile));
         updateAccount(null);
@@ -77,8 +80,10 @@ public final class MainMenuPanel extends JPanel {
         brand.setForeground(UiTheme.GAME_BRONZE_BRIGHT);
         brandBox.add(brand);
         topBar.add(brandBox, BorderLayout.WEST);
-        JPanel accountActions = new JPanel(new BorderLayout(10, 0));
+        JPanel accountActions = new JPanel(new java.awt.FlowLayout(java.awt.FlowLayout.RIGHT, 10, 0));
         accountActions.setOpaque(false);
+        UiTheme.styleAuthButton(leaderboardButton, false);
+        accountActions.add(leaderboardButton);
         profileButton.setToolTipText("Profile");
         profileButton.getAccessibleContext().setAccessibleName("Profile");
         profileButton.setPreferredSize(new Dimension(48, 48));
@@ -86,9 +91,9 @@ public final class MainMenuPanel extends JPanel {
         profileButton.setContentAreaFilled(false);
         profileButton.setFocusPainted(false);
         profileButton.setCursor(java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR));
-        accountActions.add(profileButton, BorderLayout.WEST);
+        accountActions.add(profileButton);
         UiTheme.styleAuthButton(logoutButton, false);
-        accountActions.add(logoutButton, BorderLayout.EAST);
+        accountActions.add(logoutButton);
         topBar.add(accountActions, BorderLayout.EAST);
 
         c.gridy = 0;
@@ -187,6 +192,7 @@ public final class MainMenuPanel extends JPanel {
         createRoomButton.setEnabled(!busy);
         joinRoomButton.setEnabled(!busy);
         roomCodeField.setEnabled(!busy);
+        leaderboardButton.setEnabled(!busy);
         logoutButton.setEnabled(!busy);
         profileButton.setEnabled(!busy);
     }
@@ -197,6 +203,10 @@ public final class MainMenuPanel extends JPanel {
 
     public void setOnJoinRoom(Runnable onJoinRoom) {
         this.onJoinRoom = onJoinRoom;
+    }
+
+    public void setOnLeaderboard(Runnable onLeaderboard) {
+        this.onLeaderboard = onLeaderboard;
     }
 
     public void setOnLogout(Runnable onLogout) {

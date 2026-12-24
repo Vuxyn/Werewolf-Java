@@ -10,9 +10,9 @@ public class Room {
 
     private final int id;
     private final String roomCode;
-    private final Player hostPlayer;
+    private volatile Player hostPlayer;
 
-    private final int maxPlayers;
+    private volatile RoomSettings settings;
     private final ArrayList<Player> players;
 
     private volatile RoomStatus status;
@@ -33,7 +33,7 @@ public class Room {
         this.id = id;
         this.roomCode = roomCode;
         this.hostPlayer = hostPlayer;
-        this.maxPlayers = maxPlayers;
+        this.settings = new RoomSettings().withMaxPlayers(maxPlayers);
 
         this.players = new ArrayList<>();
         this.status = RoomStatus.WAITING;
@@ -47,7 +47,7 @@ public class Room {
             return false;
         }
 
-        if (players.size() >= maxPlayers) {
+        if (players.size() >= settings.getMaxPlayers()) {
             return false;
         }
 
@@ -66,7 +66,7 @@ public class Room {
             return false;
         }
 
-        if (playerId == hostPlayer.getId()) {
+        if (hostPlayer != null && playerId == hostPlayer.getId()) {
             return false;
         }
 
@@ -80,6 +80,62 @@ public class Room {
         return false;
     }
 
+    public synchronized Player removeLastBot() {
+        if (status != RoomStatus.WAITING) {
+            return null;
+        }
+        for (int i = players.size() - 1; i >= 0; i--) {
+            Player candidate = players.get(i);
+            if (candidate.isBot()) {
+                players.remove(i);
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    public synchronized Player transferHostToNextConnectedHuman() {
+        Player previousHost = this.hostPlayer;
+        for (Player candidate : players) {
+            if (previousHost != null && candidate.getId() == previousHost.getId()) {
+                continue;
+            }
+            if (!candidate.isBot() && candidate.isConnected()) {
+                if (previousHost != null) {
+                    previousHost.setHost(false);
+                }
+                candidate.setHost(true);
+                this.hostPlayer = candidate;
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    public synchronized boolean removeHostAndMigrate() {
+        if (status != RoomStatus.WAITING || hostPlayer == null) {
+            return false;
+        }
+        Player oldHost = hostPlayer;
+        Player nextHost = transferHostToNextConnectedHuman();
+        if (nextHost == null) {
+            return false;
+        }
+        players.removeIf(p -> p.getId() == oldHost.getId());
+        return true;
+    }
+
+    public synchronized boolean updateSettings(RoomSettings newSettings) {
+        if (newSettings == null || status != RoomStatus.WAITING) {
+            return false;
+        }
+        if (newSettings.getMaxPlayers() < players.size()) {
+            return false;
+        }
+        this.settings = newSettings;
+        return true;
+    }
+
     public synchronized Player findPlayerById(int playerId) {
         for (Player player : players) {
             if (player.getId() == playerId) {
@@ -90,16 +146,28 @@ public class Room {
         return null;
     }
 
+    public synchronized Player findPlayerByAccountId(int accountId) {
+        if (accountId <= 0) {
+            return null;
+        }
+        for (Player player : players) {
+            if (player.getAccount() != null && player.getAccount().getId() == accountId) {
+                return player;
+            }
+        }
+        return null;
+    }
+
     public synchronized boolean canStart() {
         if (status != RoomStatus.WAITING) {
             return false;
         }
 
-        if (players.size() < MIN_PLAYERS || players.size() > maxPlayers) {
+        if (players.size() < MIN_PLAYERS || players.size() > settings.getMaxPlayers()) {
             return false;
         }
 
-        if (!hostPlayer.isConnected()) {
+        if (hostPlayer == null || !hostPlayer.isConnected()) {
             return false;
         }
 
@@ -137,8 +205,10 @@ public class Room {
     }
 
     public boolean isHost(Player player) {
+        Player currentHost = this.hostPlayer;
         return player != null
-                && player.getId() == hostPlayer.getId();
+                && currentHost != null
+                && player.getId() == currentHost.getId();
     }
 
     public int getId() {
@@ -154,15 +224,40 @@ public class Room {
     }
 
     public int getHostPlayerId() {
-        return hostPlayer.getId();
+        Player currentHost = this.hostPlayer;
+        return currentHost == null ? -1 : currentHost.getId();
+    }
+
+    public RoomSettings getSettings() {
+        return settings;
     }
 
     public int getMaxPlayers() {
-        return maxPlayers;
+        return settings.getMaxPlayers();
     }
 
     public synchronized int getPlayerCount() {
         return players.size();
+    }
+
+    public synchronized int getBotCount() {
+        int count = 0;
+        for (Player player : players) {
+            if (player.isBot()) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    public synchronized int getConnectedHumanCount() {
+        int count = 0;
+        for (Player player : players) {
+            if (!player.isBot() && player.isConnected()) {
+                count++;
+            }
+        }
+        return count;
     }
 
     public synchronized ArrayList<Player> getPlayers() {

@@ -11,14 +11,17 @@ import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.GridLayout;
 import java.awt.Window;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.function.IntConsumer;
 import javax.swing.BorderFactory;
 import javax.swing.ButtonGroup;
+import javax.swing.DefaultListModel;
 import javax.swing.ImageIcon;
 import javax.swing.JButton;
 import javax.swing.JDialog;
 import javax.swing.JLabel;
+import javax.swing.JList;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JToggleButton;
@@ -27,7 +30,9 @@ import javax.swing.SwingUtilities;
 import javax.swing.border.EmptyBorder;
 import javax.swing.border.LineBorder;
 import javax.swing.plaf.basic.BasicToggleButtonUI;
+import model.MatchHistoryEntry;
 import model.PlayerProfile;
+import model.roles.RoleRegistry;
 import view.RoundedButton;
 import view.UiTheme;
 
@@ -51,8 +56,11 @@ public final class PlayerProfileDialog extends JDialog {
     private final JLabel mostPlayedRoleLabel = new JLabel("-");
     private final JLabel profileStatusLabel = new JLabel("Mengambil data profil dari server...");
 
+    private static final DateTimeFormatter HISTORY_TIME_FORMAT = DateTimeFormatter.ofPattern("dd/MM HH:mm");
+
     private final JPanel avatarPickerPanel = new JPanel(new GridLayout(2, 6, 7, 7));
     private final ArrayList<JToggleButton> avatarButtons = new ArrayList<>();
+    private final DefaultListModel<String> historyModel = new DefaultListModel<>();
     private final RoundedButton saveAvatarButton = new RoundedButton("Simpan Avatar");
 
     private PlayerProfile currentProfile;
@@ -79,6 +87,7 @@ public final class PlayerProfileDialog extends JDialog {
 
         buildInterface();
         requestProfile();
+        requestMatchHistory();
     }
 
     private void buildInterface() {
@@ -154,6 +163,10 @@ public final class PlayerProfileDialog extends JDialog {
         body.add(sectionTitle("DETAIL PERMAINAN"));
         body.add(javax.swing.Box.createVerticalStrut(9));
         body.add(buildDetailPanel());
+        body.add(javax.swing.Box.createVerticalStrut(18));
+        body.add(sectionTitle("RIWAYAT PERTANDINGAN TERAKHIR"));
+        body.add(javax.swing.Box.createVerticalStrut(8));
+        body.add(buildHistoryPanel());
 
         if (avatarEditable) {
             body.add(javax.swing.Box.createVerticalStrut(18));
@@ -228,6 +241,68 @@ public final class PlayerProfileDialog extends JDialog {
         panel.add(detailRow("Faksi dengan kemenangan terbanyak", factionWinsLabel));
         panel.add(detailRow("Role paling sering dimainkan", mostPlayedRoleLabel));
         return panel;
+    }
+
+    private JPanel buildHistoryPanel() {
+        JPanel panel = new JPanel(new BorderLayout());
+        panel.setBackground(UiTheme.NIGHT_CARD);
+        panel.setBorder(new LineBorder(UiTheme.BORDER, 1, true));
+        historyModel.addElement("Memuat riwayat pertandingan...");
+
+        JList<String> list = new JList<>(historyModel);
+        list.setBackground(UiTheme.NIGHT_CARD);
+        list.setForeground(UiTheme.TEXT);
+        list.setFont(UiTheme.monoFont(Font.PLAIN, 11));
+        list.setBorder(new EmptyBorder(6, 10, 6, 10));
+        list.setVisibleRowCount(4);
+
+        JScrollPane scroll = new JScrollPane(list);
+        scroll.setBorder(null);
+        scroll.setPreferredSize(new Dimension(520, 100));
+        scroll.getViewport().setBackground(UiTheme.NIGHT_CARD);
+        UiTheme.applyThinScrollBar(scroll, new Color(96, 86, 98), UiTheme.NIGHT_CARD);
+        panel.add(scroll, BorderLayout.CENTER);
+        return panel;
+    }
+
+    private void requestMatchHistory() {
+        controller.requestMatchHistory(targetPlayerId, 10, new ClientController.MatchHistoryCallback() {
+            @Override
+            public void onSuccess(ArrayList<MatchHistoryEntry> entries) {
+                SwingUtilities.invokeLater(() -> {
+                    historyModel.clear();
+                    if (entries == null || entries.isEmpty()) {
+                        historyModel.addElement("Belum ada riwayat pertandingan tercatat.");
+                        return;
+                    }
+                    for (MatchHistoryEntry entry : entries) {
+                        String role = entry.getPlayerRole() == null
+                            ? "-"
+                            : RoleRegistry.getDisplayName(entry.getPlayerRole().name());
+                        String time = entry.getFinishedAt() == null
+                            ? "-"
+                            : HISTORY_TIME_FORMAT.format(entry.getFinishedAt());
+                        historyModel.addElement(String.format(
+                            "#%d | %-4s | %-11s | %d ronde | %ds | %s",
+                            entry.getMatchId(),
+                            entry.getIndividualResult(),
+                            role,
+                            entry.getTotalRounds(),
+                            entry.getDurationSeconds(),
+                            time
+                        ));
+                    }
+                });
+            }
+
+            @Override
+            public void onFailure(String message) {
+                SwingUtilities.invokeLater(() -> {
+                    historyModel.clear();
+                    historyModel.addElement(message == null ? "Riwayat tidak tersedia." : message);
+                });
+            }
+        });
     }
 
     private JPanel buildAvatarPicker() {
@@ -436,15 +511,9 @@ public final class PlayerProfileDialog extends JDialog {
     }
 
     private String displayRole(String role) {
-        if (role == null || role.isEmpty()) return "-";
-        switch (role) {
-            case "WEREWOLF": return "Werewolf";
-            case "VILLAGER": return "Warga Desa";
-            case "SEER": return "Seer";
-            case "GUARDIAN": return "Guardian";
-            case "HUNTER": return "Hunter";
-            case "FRAMER": return "Penyesat";
-            default: return role;
+        if (role == null || role.isEmpty()) {
+            return "-";
         }
+        return RoleRegistry.getDisplayName(role);
     }
 }

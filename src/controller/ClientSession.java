@@ -2,11 +2,12 @@ package controller;
 
 import java.util.ArrayList;
 import model.Room;
+import model.RoomSettings;
 import model.enums.ActionType;
 import model.enums.ChatChannel;
 import model.enums.GamePhase;
+import model.roles.RoleRegistry;
 import view.PlayerViewData;
-
 
 class ClientSession {
 
@@ -20,6 +21,8 @@ class ClientSession {
     private String roomCode = "";
     private String roomStatus = "CLOSED";
     private int maxPlayers = Room.MAX_PLAYERS;
+    private RoomSettings roomSettings = new RoomSettings();
+    private int botCount;
     private boolean localHost;
     private boolean inGame;
 
@@ -42,12 +45,16 @@ class ClientSession {
         username = "";
         connectedAddress = "";
         maxPlayers = Room.MAX_PLAYERS;
+        roomSettings = new RoomSettings();
+        botCount = 0;
         resetRoom();
     }
 
     void resetRoom() {
         roomCode = "";
         roomStatus = "CLOSED";
+        roomSettings = new RoomSettings();
+        botCount = 0;
         localHost = false;
         players.clear();
         resetMatchState();
@@ -167,43 +174,25 @@ class ClientSession {
     }
 
     ActionType getLocalNightActionType() {
-        if ("WEREWOLF".equals(localRole)) {
-            return ActionType.KILL;
-        }
-        if ("SEER".equals(localRole)) {
-            return ActionType.INSPECT;
-        }
-        if ("GUARDIAN".equals(localRole)) {
-            return ActionType.PROTECT;
-        }
-        if ("HUNTER".equals(localRole)) {
-            return ActionType.MARK;
-        }
-        if ("FRAMER".equals(localRole)) {
-            return ActionType.FRAME;
-        }
-        return ActionType.NONE;
+        return RoleRegistry.getNightAction(localRole);
     }
 
     boolean canTargetAtNight(PlayerViewData target) {
         if (target == null || !target.isAlive()) {
             return false;
         }
-        if (target.getId() == playerId && !"GUARDIAN".equals(localRole)) {
+        if (target.getId() == playerId && !RoleRegistry.canTargetSelf(localRole)) {
             return false;
         }
         return true;
     }
 
     boolean needsNightActionConfirmation() {
-        return getLocalNightActionType() == ActionType.PROTECT;
+        return RoleRegistry.needsNightConfirmation(localRole);
     }
 
     boolean locksAfterFirstNightAction() {
-        ActionType action = getLocalNightActionType();
-        return action == ActionType.PROTECT
-            || action == ActionType.INSPECT
-            || action == ActionType.FRAME;
+        return RoleRegistry.locksAfterFirstNightAction(localRole);
     }
 
     boolean canWriteChat(ChatChannel channel) {
@@ -211,7 +200,7 @@ class ClientSession {
             return localAlive && currentPhase == GamePhase.DAY_DISCUSSION;
         }
         if (channel == ChatChannel.WEREWOLF) {
-            return localAlive && "WEREWOLF".equals(localRole) && currentPhase == GamePhase.NIGHT;
+            return localAlive && RoleRegistry.hasWerewolfChatAccess(localRole) && currentPhase == GamePhase.NIGHT;
         }
         if (channel == ChatChannel.GHOST) {
             return !localAlive
@@ -222,7 +211,7 @@ class ClientSession {
     }
 
     boolean canAccessWerewolfChat() {
-        return localAlive && "WEREWOLF".equals(localRole);
+        return localAlive && RoleRegistry.hasWerewolfChatAccess(localRole);
     }
 
     boolean canAccessGhostChat() {
@@ -245,72 +234,15 @@ class ClientSession {
     }
 
     String getRoleInstruction() {
-        if ("WEREWOLF".equals(localRole)) {
-            return "Pilih satu target untuk dieliminasi bersama rekan Serigala.";
-        }
-        if ("SEER".equals(localRole)) {
-            return "Pilih satu pemain hidup untuk diperiksa secara privat.";
-        }
-        if ("GUARDIAN".equals(localRole)) {
-            return "Pilih satu pemain untuk dilindungi (tidak bisa sama 2 malam beruntun).";
-        }
-        if ("HUNTER".equals(localRole)) {
-            return "Tandai satu pemain hidup yang akan ikut gugur jika kamu tereliminasi.";
-        }
-        if ("FRAMER".equals(localRole)) {
-            return "Pilih satu pemain agar terdeteksi sebagai Werewolf oleh Seer malam ini.";
-        }
-        if ("VILLAGER".equals(localRole)) {
-            return "Tidak ada aksi malam. Tunggu fajar dan bantu temukan Werewolf saat siang.";
-        }
-        return "Kamu tidak memiliki aksi malam.";
+        return RoleRegistry.getInstruction(localRole);
     }
 
     String getRoleDescription() {
-        if ("WEREWOLF".equals(localRole)) {
-            return "Setiap malam, pilih satu warga untuk dieliminasi dan berdiskusilah bersama rekanmu di tab Serigala. Menang jika jumlah Serigala menyamai atau melebihi warga.";
-        }
-        if ("SEER".equals(localRole)) {
-            return "Setiap malam, periksa satu pemain hidup untuk mengungkap rolenya. Hasil penglihatan akan dikirim secara privat hanya kepadamu.";
-        }
-        if ("GUARDIAN".equals(localRole)) {
-            return "Setiap malam, lindungi satu pemain (termasuk dirimu sendiri) dari serangan Werewolf. Pilihan langsung terkunci dan tidak boleh sama dua malam berturut-turut.";
-        }
-        if ("HUNTER".equals(localRole)) {
-            return "Setiap malam, tandai satu pemain hidup sebagai incaranmu. Jika kamu tereliminasi pada ronde tersebut, pemain yang kamu tandai akan ikut gugur bersamamu.";
-        }
-        if ("FRAMER".equals(localRole)) {
-            return "Setiap malam, pilih satu pemain hidup untuk difitnah. Jika Seer memeriksa pemain tersebut malam ini, dia akan terdeteksi sebagai Werewolf.";
-        }
-        if ("VILLAGER".equals(localRole)) {
-            return "Kamu tidak memiliki kemampuan khusus di malam hari. Manfaatkan diskusi siang untuk mencari kejanggalan dan singkirkan Werewolf melalui voting.";
-        }
-        return "Ikuti arahan setiap fase permainan dan bantu faksimu meraih kemenangan.";
+        return RoleRegistry.getDescription(localRole);
     }
 
     String displayRoleName(String role) {
-        if (role == null || role.isEmpty() || "UNKNOWN".equals(role) || "UNASSIGNED".equals(role)) {
-            return "Peran Tersembunyi";
-        }
-        if ("WEREWOLF".equals(role)) {
-            return "Werewolf";
-        }
-        if ("VILLAGER".equals(role)) {
-            return "Warga Desa";
-        }
-        if ("SEER".equals(role)) {
-            return "Seer";
-        }
-        if ("GUARDIAN".equals(role)) {
-            return "Guardian";
-        }
-        if ("HUNTER".equals(role)) {
-            return "Hunter";
-        }
-        if ("FRAMER".equals(role)) {
-            return "Penyesat";
-        }
-        return role;
+        return RoleRegistry.getDisplayName(role);
     }
 
     String displayPhaseName(GamePhase phase) {
@@ -353,6 +285,15 @@ class ClientSession {
     void setRoomStatus(String roomStatus) { this.roomStatus = roomStatus == null ? "CLOSED" : roomStatus; }
     int getMaxPlayers() { return maxPlayers; }
     void setMaxPlayers(int maxPlayers) { this.maxPlayers = maxPlayers; }
+    RoomSettings getRoomSettings() { return roomSettings; }
+    void setRoomSettings(RoomSettings settings) {
+        if (settings != null) {
+            this.roomSettings = settings;
+            this.maxPlayers = settings.getMaxPlayers();
+        }
+    }
+    int getBotCount() { return botCount; }
+    void setBotCount(int botCount) { this.botCount = Math.max(0, botCount); }
     boolean isLocalHost() { return localHost; }
     void setLocalHost(boolean localHost) { this.localHost = localHost; }
     boolean isInGame() { return inGame; }

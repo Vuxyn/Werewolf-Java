@@ -1,3 +1,12 @@
+-- =====================================================================
+-- Skema Database Werewolf: Hollow Night
+-- Bagian 1: Tabel inti yang aktif digunakan oleh DAO saat ini
+--   (player_accounts, roles, matches, player_statistics,
+--    match_participants, player_profile_preferences)
+-- Bagian 2: Tabel audit/replay lanjutan (disiapkan untuk fitur replay)
+--   (game_phases, night_actions, day_votes, chat_messages, death_events)
+-- =====================================================================
+
 CREATE DATABASE IF NOT EXISTS werewolf
     CHARACTER SET utf8mb4
     COLLATE utf8mb4_unicode_ci;
@@ -43,7 +52,7 @@ CREATE TABLE IF NOT EXISTS matches (
     total_rounds INT UNSIGNED NOT NULL DEFAULT 0,
     duration_seconds BIGINT UNSIGNED NOT NULL DEFAULT 0,
     PRIMARY KEY (match_id),
-    UNIQUE KEY uq_matches_room_code (room_code),
+    KEY idx_matches_room_code (room_code),
     KEY idx_matches_host_account (host_account_id),
     KEY idx_matches_finished_at (finished_at),
     CONSTRAINT fk_matches_host_account
@@ -99,6 +108,10 @@ CREATE TABLE IF NOT EXISTS match_participants (
         FOREIGN KEY (role_type) REFERENCES roles(role_code)
         ON UPDATE CASCADE
 ) ENGINE=InnoDB;
+
+-- =====================================================================
+-- Bagian 2: Tabel Audit / Replay Lanjutan (Opsional untuk fitur replay)
+-- =====================================================================
 
 CREATE TABLE IF NOT EXISTS game_phases (
     phase_id INT NOT NULL AUTO_INCREMENT,

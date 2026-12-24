@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Random;
 import model.Player;
 import model.Room;
+import model.RoomSettings;
 import model.enums.ConnectionStatus;
 import model.enums.RoomStatus;
 
@@ -21,19 +22,12 @@ public class RoomService {
     }
 
     public synchronized Room createRoom(Player hostPlayer) {
-        if (hostPlayer == null || !hostPlayer.isConnected()) {
+        if (hostPlayer == null || !hostPlayer.isConnected() || hostPlayer.isBot()) {
             return null;
         }
 
         if (findRoomByPlayerId(hostPlayer.getId()) != null) {
             return null;
-        }
-
-        // Satu GameServer hanya mengelola satu room terbuka.
-        for (Room room : rooms) {
-            if (room.getStatus() != RoomStatus.CLOSED) {
-                return null;
-            }
         }
 
         String code = generateRoomCode();
@@ -89,6 +83,39 @@ public class RoomService {
         return room.removePlayer(targetPlayerId);
     }
 
+    public synchronized boolean addBot(Player requester, Player botPlayer) {
+        if (requester == null || botPlayer == null || !botPlayer.isBot()) {
+            return false;
+        }
+        Room room = findRoomByPlayerId(requester.getId());
+        if (room == null || room.getStatus() != RoomStatus.WAITING || !room.isHost(requester)) {
+            return false;
+        }
+        return room.addPlayer(botPlayer);
+    }
+
+    public synchronized Player removeBot(Player requester) {
+        if (requester == null) {
+            return null;
+        }
+        Room room = findRoomByPlayerId(requester.getId());
+        if (room == null || room.getStatus() != RoomStatus.WAITING || !room.isHost(requester)) {
+            return null;
+        }
+        return room.removeLastBot();
+    }
+
+    public synchronized boolean updateSettings(Player requester, RoomSettings settings) {
+        if (requester == null || settings == null) {
+            return false;
+        }
+        Room room = findRoomByPlayerId(requester.getId());
+        if (room == null || room.getStatus() != RoomStatus.WAITING || !room.isHost(requester)) {
+            return false;
+        }
+        return room.updateSettings(settings);
+    }
+
     public synchronized boolean leaveRoom(Player player) {
         if (player == null) {
             return false;
@@ -100,6 +127,9 @@ public class RoomService {
         }
 
         if (room.isHost(player)) {
+            if (room.removeHostAndMigrate()) {
+                return true;
+            }
             room.close();
             rooms.remove(room);
             return true;
@@ -133,7 +163,7 @@ public class RoomService {
         }
 
         for (Room room : rooms) {
-            if (room.getRoomCode().equalsIgnoreCase(roomCode)) {
+            if (room.getStatus() != RoomStatus.CLOSED && room.getRoomCode().equalsIgnoreCase(roomCode)) {
                 return room;
             }
         }
@@ -151,6 +181,21 @@ public class RoomService {
             }
         }
 
+        return null;
+    }
+
+    public synchronized Room findRoomByAccountId(int accountId) {
+        if (accountId <= 0) {
+            return null;
+        }
+        for (Room room : rooms) {
+            if (room.getStatus() == RoomStatus.CLOSED) {
+                continue;
+            }
+            if (room.findPlayerByAccountId(accountId) != null) {
+                return room;
+            }
+        }
         return null;
     }
 
@@ -198,8 +243,10 @@ public class RoomService {
 
         if (room.getStatus() == RoomStatus.WAITING) {
             if (room.isHost(player)) {
-                room.close();
-                rooms.remove(room);
+                if (!room.removeHostAndMigrate()) {
+                    room.close();
+                    rooms.remove(room);
+                }
             } else {
                 room.removePlayer(player.getId());
             }
@@ -213,10 +260,21 @@ public class RoomService {
 
         room.removeDisconnectedPlayers();
 
-        if (!room.getHostPlayer().isConnected() || room.getPlayerCount() == 0) {
+        if (room.getConnectedHumanCount() == 0) {
             room.close();
             rooms.remove(room);
             return;
+        }
+
+        if (room.getHostPlayer() == null
+                || !room.getHostPlayer().isConnected()
+                || room.findPlayerById(room.getHostPlayerId()) == null) {
+            Player nextHost = room.transferHostToNextConnectedHuman();
+            if (nextHost == null) {
+                room.close();
+                rooms.remove(room);
+                return;
+            }
         }
 
         for (Player player : room.getPlayers()) {

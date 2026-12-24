@@ -3,7 +3,11 @@ package service;
 import dao.contracts.MatchDao;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Random;
+import java.util.Set;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import model.DayVotingState;
 import model.DeathEvent;
 import model.GameState;
@@ -12,6 +16,7 @@ import model.NightAction;
 import model.NightState;
 import model.Player;
 import model.Room;
+import model.RoomSettings;
 import model.VoteRecord;
 import model.contracts.DeathTriggerable;
 import model.contracts.Inspectable;
@@ -22,15 +27,14 @@ import model.enums.Faction;
 import model.enums.GamePhase;
 import model.enums.MatchOutcome;
 import model.enums.RoleType;
-import model.roles.FramerRole;
-import model.roles.GuardianRole;
-import model.roles.HunterRole;
 import model.roles.Role;
-import model.roles.SeerRole;
-import model.roles.VillagerRole;
-import model.roles.WerewolfRole;
+import model.roles.RoleRegistry;
+import util.AppLogger;
 
 public class GameEngine {
+    private static final Logger LOGGER = AppLogger.getLogger(GameEngine.class);
+    private static final long DEFAULT_EARLY_ADVANCE_DELAY_MS = 250L;
+
     private volatile GameState state;
     private PhaseTimer phaseTimer;
     private ChatService chatService;
@@ -42,6 +46,8 @@ public class GameEngine {
     private int nightDurationSeconds;
     private int discussionDurationSeconds;
     private int votingDurationSeconds;
+    private boolean earlyAdvanceEnabled;
+    private long earlyAdvanceDelayMs;
     private int livingCountAtRoundStart;
     private int nextMatchId;
     private LocalDateTime matchStartedAt;
@@ -54,7 +60,14 @@ public class GameEngine {
         this(state, chatService, matchDao, 45, 60, 30);
     }
 
-    public GameEngine(GameState state, ChatService chatService, MatchDao matchDao, int nightDurationSeconds, int discussionDurationSeconds, int votingDurationSeconds) {
+    public GameEngine(
+            GameState state,
+            ChatService chatService,
+            MatchDao matchDao,
+            int nightDurationSeconds,
+            int discussionDurationSeconds,
+            int votingDurationSeconds
+    ) {
         this.state = state;
         this.phaseTimer = new PhaseTimer();
         this.chatService = chatService;
@@ -66,9 +79,33 @@ public class GameEngine {
         this.nightDurationSeconds = nightDurationSeconds;
         this.discussionDurationSeconds = discussionDurationSeconds;
         this.votingDurationSeconds = votingDurationSeconds;
+        this.earlyAdvanceEnabled = RoomSettings.DEFAULT_EARLY_ADVANCE;
+        this.earlyAdvanceDelayMs = DEFAULT_EARLY_ADVANCE_DELAY_MS;
         this.livingCountAtRoundStart = 0;
         this.nextMatchId = 0;
         this.matchStartedAt = null;
+    }
+
+    public synchronized void applySettings(RoomSettings settings) {
+        if (settings == null) {
+            return;
+        }
+        this.nightDurationSeconds = settings.getNightDurationSeconds();
+        this.discussionDurationSeconds = settings.getDiscussionDurationSeconds();
+        this.votingDurationSeconds = settings.getVotingDurationSeconds();
+        this.earlyAdvanceEnabled = settings.isEarlyAdvanceEnabled();
+    }
+
+    public synchronized void setEarlyAdvanceEnabled(boolean enabled) {
+        this.earlyAdvanceEnabled = enabled;
+    }
+
+    public synchronized boolean isEarlyAdvanceEnabled() {
+        return earlyAdvanceEnabled;
+    }
+
+    public synchronized void setEarlyAdvanceDelayMs(long delayMs) {
+        this.earlyAdvanceDelayMs = Math.max(0L, delayMs);
     }
 
     public synchronized void startMatch(Room room) {
@@ -78,6 +115,7 @@ public class GameEngine {
         if (state != null && !state.isFinished()) {
             return;
         }
+        applySettings(room.getSettings());
         phaseTimer.stop();
         eliminationQueue.clear();
         processedRequestIds.clear();
@@ -105,28 +143,7 @@ public class GameEngine {
             return;
         }
 
-        ArrayList<Role> rolePool = new ArrayList<>();
-        int werewolfCount = Math.max(1, playerCount / 4);
-        for (int i = 0; i < werewolfCount && rolePool.size() < playerCount; i++) {
-            rolePool.add(new WerewolfRole());
-        }
-
-        if (rolePool.size() < playerCount) {
-            rolePool.add(new SeerRole());
-        }
-        if (rolePool.size() < playerCount) {
-            rolePool.add(new GuardianRole());
-        }
-        if (rolePool.size() < playerCount) {
-            rolePool.add(new HunterRole());
-        }
-        if (rolePool.size() < playerCount) {
-            rolePool.add(new FramerRole());
-        }
-
-        while (rolePool.size() < playerCount) {
-            rolePool.add(new VillagerRole());
-        }
+        ArrayList<Role> rolePool = RoleRegistry.buildRolePool(playerCount);
 
         for (int i = rolePool.size() - 1; i > 0; i--) {
             int j = random.nextInt(i + 1);
@@ -187,6 +204,10 @@ public class GameEngine {
 
         night.addAction(action);
         recordRequestId(actorId, action.getRequestId());
+
+        if (earlyAdvanceEnabled && isNightReadyToAdvance()) {
+            scheduleEarlyAdvance();
+        }
         return true;
     }
 
@@ -223,8 +244,50 @@ public class GameEngine {
         boolean accepted = state.getDayVotingState().castVote(vote.getVoterId(), vote.getTargetId());
         if (accepted) {
             recordRequestId(vote.getVoterId(), requestId);
+            if (earlyAdvanceEnabled && isDayVotingReadyToAdvance()) {
+                scheduleEarlyAdvance();
+            }
         }
         return accepted;
+    }
+
+    public synchronized boolean isNightReadyToAdvance() {
+        if (state == null || state.getGamePhase() != GamePhase.NIGHT) {
+            return false;
+        }
+        NightState night = state.getNightState();
+        Set<Integer> actedIds = new HashSet<>();
+        for (NightAction action : night.getActions()) {
+            actedIds.add(action.getActorId());
+        }
+        boolean hasActiveActor = false;
+        for (Player player : state.getLivingPlayers()) {
+            Role role = player.getRole();
+            if (role == null || role.getNightAction() == ActionType.NONE) {
+                continue;
+            }
+            hasActiveActor = true;
+            if (!actedIds.contains(player.getId())) {
+                return false;
+            }
+        }
+        return hasActiveActor;
+    }
+
+    public synchronized boolean isDayVotingReadyToAdvance() {
+        if (state == null || state.getGamePhase() != GamePhase.DAY_VOTING) {
+            return false;
+        }
+        int livingCount = state.getLivingPlayers().size();
+        return livingCount > 0 && state.getDayVotingState().getLockedCount() >= livingCount;
+    }
+
+    private void scheduleEarlyAdvance() {
+        if (earlyAdvanceDelayMs == 0L) {
+            advancePhase();
+        } else {
+            phaseTimer.triggerSoon(earlyAdvanceDelayMs, this::advancePhase);
+        }
     }
 
     public synchronized void handlePlayerDisconnect(int playerId) {
@@ -247,6 +310,11 @@ public class GameEngine {
         MatchOutcome outcome = checkWinCondition();
         if (outcome != MatchOutcome.ONGOING) {
             finishMatch(outcome);
+            return;
+        }
+
+        if (earlyAdvanceEnabled && (isNightReadyToAdvance() || isDayVotingReadyToAdvance())) {
+            scheduleEarlyAdvance();
         }
     }
 
@@ -490,7 +558,10 @@ public class GameEngine {
         ArrayList<RoleType> roleTypes = new ArrayList<>();
 
         for (Player player : state.getPlayers()) {
-            if (player.getAccount() != null && player.getAccount().getId() > 0 && player.getRole() != null) {
+            if (!player.isBot()
+                    && player.getAccount() != null
+                    && player.getAccount().getId() > 0
+                    && player.getRole() != null) {
                 accountIds.add(player.getAccount().getId());
                 factions.add(player.getRole().getFaction());
                 roleTypes.add(player.getRole().getRoleType());
@@ -504,8 +575,7 @@ public class GameEngine {
                 matchDao.insert(result);
             }
         } catch (Exception e) {
-            // ponytail: kegagalan DB tidak memutus permainan LAN; cukup dicatat di stderr.
-            System.err.println("Gagal menyimpan hasil pertandingan: " + e.getMessage());
+            LOGGER.log(Level.WARNING, "Gagal menyimpan hasil pertandingan ke database: " + e.getMessage(), e);
         }
     }
 
@@ -582,6 +652,8 @@ public class GameEngine {
     public GameState getState() { return state; }
 
     public PhaseTimer getPhaseTimer() { return phaseTimer; }
+
+    public int getRemainingPhaseSeconds() { return phaseTimer.getRemainingSeconds(); }
 
     public ChatService getChatService() { return chatService; }
 

@@ -38,7 +38,7 @@ Write-Host "3. Menyalin resource (tanpa db.properties, audio duplikat, dan sprit
 $resourceRoot = (Resolve-Path "resources").Path
 Get-ChildItem -Path $resourceRoot -Recurse -File | ForEach-Object {
     $relative = $_.FullName.Substring($resourceRoot.Length + 1)
-    if ($_.Name -eq "db.properties" -or $_.Extension -eq ".mp3" -or $_.Extension -eq ".wav" -or $relative -like "avatars\spritesheets\*") {
+    if ($_.Name -eq "db.properties" -or $_.Name -eq "config.properties" -or $_.Extension -eq ".mp3" -or $_.Extension -eq ".wav" -or $relative -like "avatars\spritesheets\*") {
         return
     }
     $dest = Join-Path $classesDir $relative
